@@ -50,13 +50,15 @@ module SAM (
     //that are in the pipeline and if PACK wants to issue an instruction it
     //has to make sure they don't collide. 5 bits to address a PACK btw
     //My encoding is (85 total bits):
-    logic [31:0] PACKs_instrs [4:0];
-    logic [22:0] PACKs_PCs    [4:0];
-    logic [11:0] PACKs_msks   [4:0];     //valid/invalid mask for each GUCH for divergence
-    PACK_sts     PACKs_sts    [4:0];    //states: free / needs fetch / instr buffered
-    logic [1:0]  PACKs_used   [4:0];   //Whether rd register is valid or nah
-    logic [11:0] PACKs_rds    [4:0];  //2 rds i've been talking about
-    logic [1:0]  PACKs_blk    [4:0]; //2 per pack, whether instr was loaded or blocked
+    logic [31:0] PACKs_instrs  [4:0];
+    logic [22:0] PACKs_PCs     [4:0];
+    logic [11:0] PACKs_msks    [4:0];     //valid/invalid mask for each GUCH for divergence
+    PACK_sts     PACKs_sts     [4:0];    //states: free / needs fetch / instr buffered
+    logic [1:0]  PACKs_used    [4:0];   //Whether rd register is valid or nah
+    logic [1:0][5:0] PACKs_rds [4:0];  //2 rds i've been talking about
+    logic [1:0]  PACKs_blk     [4:0]; //2 per pack, whether instr was loaded or blocked
+    logic [5:0]  PACKs_instr_rd [0:31];
+    logic [31:0] needs_slot;
 
     //just a big mux on operands, every flag i could possibly need(for now)
     logic [5:0] instr_rd, instr_ra, instr_rb, instr_rc;
@@ -90,7 +92,7 @@ module SAM (
         XMU_instr  = 1'b0;
         MEM_instr  = 1'b0;
         GUCH_instr = 1'b0;
-        unique case (instr[31:29])
+        unique case (MM_instr[31:29])
             3'b000: begin //FMA
                 {rd_used, ra_used, rb_used, rc_used} = 4'b1111;
                 FMA_instr = 1'b1;
@@ -143,16 +145,16 @@ module SAM (
     //Also this is kinda expensive, but im afraid there is no way around it.
     logic  [4:0] PACK_cnt;
     assign PACKs_blk[PACK_cnt][0] = (
-        (PACKs_rds [PACK_cnt][5:0] == instr_rd)
-        |(PACKs_rds[PACK_cnt][5:0] == instr_ra)
-        |(PACKs_rds[PACK_cnt][5:0] == instr_rb)
-        |(PACKs_rds[PACK_cnt][5:0] == instr_rc)
+        (PACKs_rds [PACK_cnt][0] == instr_rd)
+        |(PACKs_rds[PACK_cnt][0] == instr_ra)
+        |(PACKs_rds[PACK_cnt][0] == instr_rb)
+        |(PACKs_rds[PACK_cnt][0] == instr_rc)
     );
     assign PACKs_blk[PACK_cnt][1] = (
-        (PACK_rds [PACK_cnt][11:6] == instr_rd)
-        |(PACK_rds[PACK_cnt][11:6] == instr_ra)
-        |(PACK_rds[PACK_cnt][11:6] == instr_rb)
-        |(PACK_rds[PACK_cnt][11:6] == instr_rc)
+        (PACKs_rds [PACK_cnt][1] == instr_rd)
+        |(PACKs_rds[PACK_cnt][1] == instr_ra)
+        |(PACKs_rds[PACK_cnt][1] == instr_rb)
+        |(PACKs_rds[PACK_cnt][1] == instr_rc)
     );
     logic [4:0] PACK_nxt;
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
@@ -167,6 +169,9 @@ module SAM (
                 PACK_PC <= PACK_nxt;
                 if (PACKs_sts[PACK_cnt] == FETCH) begin //needs fetch state
                     PACKs_instrs[PACK_cnt] <= MM_instr;
+                    //this is for a waiting instruction
+                    PACKs_instr_rd[PACK_cnt] <= instr_rd;
+                    needs_slot[PACK_cnt] <= ~&instr_rd;
                     new_instr <= 1'b0; //this is a prototype, alright?
                 end
             end
@@ -178,17 +183,16 @@ module SAM (
     //kinda cool, for each PACK store whether every other PACK is older or
     //newer using only 1 bit. Additionally second half is ~[j][i] so it
     //doesn't need full [31:0][31:0];
-    logic [5:0] PACK_isscomb;
+    logic [5:0] isscomb;
     logic age_matrix [0:31][0:31];
     logic [31:0] winner; //only one bit can be true
     logic [31:0] ready_mtrx;
-    logic any;
-    logic [31:0] needs_slot;
+    logic any, issued;
     always_comb begin : PICKER
-        PACK_isscomb = 6'b111111; //not found
+        isscomb = 6'b111111; //not found
+        issued  = 1'b0;
         for (int k = 0; k < 32; k++) begin //check is PACK is ready for each PACK
-            needs_slot[k] = (opcode == FCMP | STR | ICMP | (rd == 63))
-            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == INSTR & (~needs_slot | ~&PACKs_used[k]);
+            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == INSTR & (~needs_slot[k] | ~&PACKs_used[k]);
         end
         for (int i = 0; i < 32; i++) begin
             any = 1'b1;
@@ -203,21 +207,32 @@ module SAM (
         end
         for (int i = 0; i < 32; i++) begin
             if (winner[i]) begin
-                PACK_isscomb = 6'(i); //love the tricks
+                issued = 1'b1;
+                isscomb = 6'(i); //love the tricks
             end
         end
     end : PICKER
 
-    logic [31:0] read_a, read_b, read_c;
-    always_ff @(posedge clk) begin
-        read_a <= PACK_regs[PACK_isscomb][areg];
-        read_b <= PACK_regs[PACK_isscomb][breg];
-        read_c <= PACK_regs[PACK_isscomb][creg];
-    end
+    //if first slot is used, second one gotta be unused.
+    //If first is unused, then we're good.
+    logic  free;
+    assign free = PACKs_used[isscomb][0];
+    always_ff @(posedge clk) begin : ISSUER
+        if (issued) begin
+            PACKs_PCs [isscomb]       <= PACKs_PCs[isscomb] + 23'h1; //inc by 32 bits
+            PACKs_msks[isscomb]       <= 12'hFFF; //all active for now
+            PACKs_sts [isscomb]       <= FETCH;
+            if (needs_slot[isscomb]) begin
+                PACKs_used[isscomb][free] <= needs_slot[isscomb]; //nice comeback
+                PACKs_rds [isscomb][free] <= PACKs_instr_rd[isscomb];
+                PACKs_blk [isscomb][free] <= 1'b0; //if issued its good
+            end
+        end
+    end : ISSUER
 
     logic [4:0] PACK_iss; //shout out big Nil
     always_ff @(posedge clk) begin : CRRY
-        PACK_iss <= PACK_isscomb;
+        PACK_iss <= isscomb;
     end : CRRY
 
     //Two BRAM36s in True dual port mode give two independent 72bit reads
@@ -231,6 +246,4 @@ module SAM (
         TBL_data0 <= TBL[rom_addr0];
         TBL_data1 <= TBL[rom_addr1];
     end
-
-
 endmodule
