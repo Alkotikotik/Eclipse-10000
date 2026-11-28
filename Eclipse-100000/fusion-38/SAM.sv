@@ -12,6 +12,7 @@ module SAM (
     output logic acc_instr; //accepted instr
 );
 
+    //=> ISS (Issue) <=//
     //Each GUCH(or XMUs) gets its own set of regs, 48 32bit regs to be precise.
     //They stored accross 3 banks of 16 registers
     //RF - register file
@@ -57,7 +58,7 @@ module SAM (
     logic [1:0]  PACKs_used    [4:0];   //Whether rd register is valid or nah
     logic [1:0][5:0] PACKs_rds [4:0];  //2 rds i've been talking about
     logic [1:0]  PACKs_blk     [4:0]; //2 per pack, whether instr was loaded or blocked
-    logic [5:0]  PACKs_instr_rd [0:31];
+    logic [5:0]  PACKs_waitrd [0:31];
     logic [31:0] needs_slot;
 
     //just a big mux on operands, every flag i could possibly need(for now)
@@ -170,7 +171,7 @@ module SAM (
                 if (PACKs_sts[PACK_cnt] == FETCH) begin //needs fetch state
                     PACKs_instrs[PACK_cnt] <= MM_instr;
                     //this is for a waiting instruction
-                    PACKs_instr_rd[PACK_cnt] <= instr_rd;
+                    PACKs_waitrd[PACK_cnt] <= instr_rd;
                     needs_slot[PACK_cnt] <= ~&instr_rd;
                     new_instr <= 1'b0; //this is a prototype, alright?
                 end
@@ -219,12 +220,12 @@ module SAM (
     assign free = PACKs_used[isscomb][0];
     always_ff @(posedge clk) begin : ISSUER
         if (issued) begin
-            PACKs_PCs [isscomb]       <= PACKs_PCs[isscomb] + 23'h1; //inc by 32 bits
+            PACKs_PCs [isscomb]       <= PACKs_PCs[isscomb] + 23'h1; //inc by 32 bits, 4byte addressible
             PACKs_msks[isscomb]       <= 12'hFFF; //all active for now
             PACKs_sts [isscomb]       <= FETCH;
             if (needs_slot[isscomb]) begin
                 PACKs_used[isscomb][free] <= needs_slot[isscomb]; //nice comeback
-                PACKs_rds [isscomb][free] <= PACKs_instr_rd[isscomb];
+                PACKs_rds [isscomb][free] <= PACKs_waitrd[isscomb];
                 PACKs_blk [isscomb][free] <= 1'b0; //if issued its good
             end
         end
