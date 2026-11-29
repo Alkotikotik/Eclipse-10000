@@ -244,12 +244,17 @@ module SAM (
 
     logic [4:0] PACK_iss; //shout out big Nil
     logic [5:0] ISS_a, ISS_b, ISS_c;
-    always_ff @(posedge clk) begin : CRRY
+    always_ff @(posedge clk) begin : ISS_CRRY
         PACK_iss <= isscomb;
-        ISS_a    <= instr_a;
-        ISS_b    <= instr_b;
-        ISS_c    <= instr_c;
-    end : CRRY
+        ISS_a    <= instr_a[3:0];
+        ISS_b    <= instr_b[3:0];
+        ISS_c    <= instr_c[3:0];
+
+        //I might be a little crazy
+        ISS_a_bank <= vanquished_a ? 2'b11 : ISS_a[5:4];
+        ISS_b_bank <= vanquished_b ? 2'b11 : ISS_b[5:4];
+        ISS_c_bank <= ISS_c[5:4];
+    end : ISS_CRRY
 
     //Two BRAM36s in True dual port mode give two independent 72bit reads
     //per cycle, therefore allowing 2 XMU-Ts per SAM.
@@ -265,13 +270,31 @@ module SAM (
 
     //=> INIT (Initiate) <=//
     //Initiate the register read
+    logic  [2:0] coll;
+    assign coll = {ISS_a_bank == ISS_b_bank & (~&ISS_a_bank | ~&ISS_b_bank), ISS_a[5:4] == ISS_c[5:4] & (~&ISS_a | ~&ISS_c), (ISS_b[5:4] == ISS_c[5:4]) & (~&ISS_b | ~&ISS_c)};
 
-    
+    always_comb begin
+        if (~&coll) begin
+            raddr_a = {PACK_iss, ISS_a};
+            raddr_b = {PACK_iss, ISS_b};
+            raddr_c = {PACK_iss, ISS_c};
+        end else if (coll[2]) begin
+            raddr_a = {PACK_iss, ISS_a[3:0]};
+            raddr_c = {PACK_iss, ISS_c[3:0]};
+            b_bank  = ISS_a[5:4] ^ ISS_c[5:4]; //what am i doing lmao
+            vanquished_a = 1'b1;
+        end else if (coll[1] | col[0]) begin
+            raddr_a = {PACK_iss, ISS_a[3:0]};
+            raddr_b = {PACK_iss, ISS_b[3:0]};
+            c_bank  = ISS_a[5:4] ^ ISS_b[5:4]; //what am i doing lmao
+            vanquished_a = 1'b1;
+            vanquished_b = 1'b1;
+        end
+    end
 
-
-
-
-
-
-
+    always_ff @(posedge clk) begin
+        RF_raddr[a_bank] = raddr_a;
+        RF_raddr[b_bank] = raddr_b;
+        RF_raddr[c_bank] = raddr_c;
+    end
 endmodule
