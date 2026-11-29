@@ -64,8 +64,10 @@ module SAM (
     logic [5:0]  PACKs_waitra [0:31];
     logic [5:0]  PACKs_waitrb [0:31];
     logic [5:0]  PACKs_waitrc [0:31];
+    logic [1:0]  PACKs_conf   [0:31];
 
     logic [31:0] needs_slot;
+    logic [1:0]  ISS_hold;
 
     //just a big mux on operands, every flag i could possibly need(for now)
     logic [5:0] instr_rd, instr_ra, instr_rb, instr_rc;
@@ -163,6 +165,12 @@ module SAM (
         |(PACKs_rds [PACK_cnt][1] == instr_rb)
         |(PACKs_rds [PACK_cnt][1] == instr_rc)
     );
+    logic  [2:0] coll;
+    assign coll = {
+        (instr_ra[5:4] == instr_rb[5:4]) & ~&instr_ra[5:4],
+        (instr_ra[5:4] == instr_rc[5:4]) & ~&instr_ra[5:4],
+        (instr_rb[5:4] == instr_rc[5:4]) & ~&instr_rb[5:4]
+    };
     logic [4:0] PACK_nxt;
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
         if (!rst_n) begin //long time no see rst...
@@ -181,6 +189,7 @@ module SAM (
                     PACKs_waitra[PACK_cnt] <= instr_ra;
                     PACKs_waitrb[PACK_cnt] <= instr_rb;
                     PACKs_waitrc[PACK_cnt] <= instr_rc;
+                    PACKs_conf  [PACK_cnt] <= {&coll, |coll & ~&coll};
 
                     //Only slot 63 discards, ~&[5:4] trick doesn't work bc of uniforms.
                     needs_slot[PACK_cnt] <= ~&instr_rd;
@@ -204,7 +213,7 @@ module SAM (
         isscomb = 6'b111111; //not found
         issued  = 1'b0;
         for (int k = 0; k < 32; k++) begin //check is PACK is ready for each PACK
-            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == INSTR & (~needs_slot[k] | ~&PACKs_used[k]);
+            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == INSTR & (~needs_slot[k] | ~&PACKs_used[k]) & ~|ISS_hold;
         end
         for (int i = 0; i < 32; i++) begin
             any = 1'b1;
@@ -242,19 +251,38 @@ module SAM (
         end
     end : ISSUER
 
-    logic [4:0] PACK_iss; //shout out big Nil
+    logic [4:0] PACK_ISS; //shout out big Nil
     logic [5:0] ISS_a, ISS_b, ISS_c;
     always_ff @(posedge clk) begin : ISS_CRRY
-        PACK_iss <= isscomb;
-        ISS_a    <= instr_a[3:0];
-        ISS_b    <= instr_b[3:0];
-        ISS_c    <= instr_c[3:0];
-
-        //I might be a little crazy
-        ISS_a_bank <= vanquished_a ? 2'b11 : ISS_a[5:4];
-        ISS_b_bank <= vanquished_b ? 2'b11 : ISS_b[5:4];
-        ISS_c_bank <= ISS_c[5:4];
+        if (issued) begin
+            PACK_ISS <= isscomb[4:0];
+            ISS_a    <= PACKs_waitra[isscomb];
+            ISS_b    <= PACKs_waitrb[isscomb];
+            ISS_c    <= PACKs_waitrc[isscomb];
+        end
     end : ISS_CRRY
+
+    logic [1:0] ISS_a_bank, ISS_b_bank, ISS_c_bank;
+    logic       vanquished_a, vanquished_b, vanquished_c;
+    always_ff @(posedge clk or negedge rst_n) begin : VANQ_ST
+        if (!rst_n) begin
+            ISS_a_bank <= 2'b11;
+            ISS_b_bank <= 2'b11;
+            ISS_c_bank <= 2'b11;
+            ISS_hold   <= 2'd0;
+        end else if (issued) begin
+            ISS_a_bank <= PACKs_waitra[isscomb][5:4];
+            ISS_b_bank <= PACKs_waitrb[isscomb][5:4];
+            ISS_c_bank <= PACKs_waitrc[isscomb][5:4];
+            ISS_hold   <= PACKs_conf[isscomb];
+        end else begin
+            //I might be a little crazy
+            ISS_a_bank <= 2'b11;
+            ISS_b_bank <= vanquished_b ? 2'b11 : ISS_b_bank;
+            ISS_c_bank <= vanquished_c ? 2'b11 : ISS_c_bank;
+            ISS_hold   <= |ISS_hold ? ISS_hold - 2'd1 : 2'd0;
+        end
+    end : VANQ_ST
 
     //Two BRAM36s in True dual port mode give two independent 72bit reads
     //per cycle, therefore allowing 2 XMU-Ts per SAM.
@@ -270,31 +298,29 @@ module SAM (
 
     //=> INIT (Initiate) <=//
     //Initiate the register read
-    logic  [2:0] coll;
-    assign coll = {ISS_a_bank == ISS_b_bank & (~&ISS_a_bank | ~&ISS_b_bank), ISS_a[5:4] == ISS_c[5:4] & (~&ISS_a | ~&ISS_c), (ISS_b[5:4] == ISS_c[5:4]) & (~&ISS_b | ~&ISS_c)};
+    //So i intially thought i was crazy, but then i realized that im actually
+    //onto something, its actually is a good idea. Basically right here all
+    //this VANQ shenanigans are for bank conflicts, since two registers can be
+    //in the same BRAM18 there is no way to read them both in one cycle. And
+    //idea is, flare should never allow it, and its honestly generally simple
+    //to guarantee, just spread regs 16apart and you are good, but well im not
+    //a pussy lmao. So if i register a register collision i read registers
+    //that i can read, and then vanquish them, that hence frees slot for
+    //a next one.
+    assign vanquished_a = ~&ISS_a_bank;
+    assign vanquished_b = ~&ISS_b_bank & (ISS_b_bank != ISS_a_bank);
+    assign vanquished_c = ~&ISS_c_bank & (ISS_c_bank != ISS_a_bank) & (ISS_c_bank != ISS_b_bank);
 
-    always_comb begin
-        if (~&coll) begin
-            raddr_a = {PACK_iss, ISS_a};
-            raddr_b = {PACK_iss, ISS_b};
-            raddr_c = {PACK_iss, ISS_c};
-        end else if (coll[2]) begin
-            raddr_a = {PACK_iss, ISS_a[3:0]};
-            raddr_c = {PACK_iss, ISS_c[3:0]};
-            b_bank  = ISS_a[5:4] ^ ISS_c[5:4]; //what am i doing lmao
-            vanquished_a = 1'b1;
-        end else if (coll[1] | col[0]) begin
-            raddr_a = {PACK_iss, ISS_a[3:0]};
-            raddr_b = {PACK_iss, ISS_b[3:0]};
-            c_bank  = ISS_a[5:4] ^ ISS_b[5:4]; //what am i doing lmao
-            vanquished_a = 1'b1;
-            vanquished_b = 1'b1;
+    always_comb begin : VANQ
+        for (int i = 0; i < 3; i++) begin
+            if begin
+                (vanquished_b & (ISS_b_bank == 2'(i))) RF_raddr[i] = {PACK_ISS, ISS_b[3:0]};
+            end else if begin
+                (vanquished_c & (ISS_c_bank == 2'(i))) RF_raddr[i] = {PACK_ISS, ISS_c[3:0]};
+            end else begin
+                RF_raddr[i] = {PACK_ISS, ISS_a[3:0]};
+            end
         end
-    end
+    end : VANQ
 
-    always_ff @(posedge clk) begin
-        RF_raddr[a_bank] = raddr_a;
-        RF_raddr[b_bank] = raddr_b;
-        RF_raddr[c_bank] = raddr_c;
-    end
 endmodule
