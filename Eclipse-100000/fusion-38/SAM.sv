@@ -13,6 +13,8 @@ module SAM (
 );
 
     //=> ISS (Issue) <=//
+    //Decode and fetch instruction instruction, choose PACK, and then issue.
+
     //Each GUCH(or XMUs) gets its own set of regs, 48 32bit regs to be precise.
     //They stored accross 3 banks of 16 registers
     //RF - register file
@@ -58,7 +60,11 @@ module SAM (
     logic [1:0]  PACKs_used    [4:0];   //Whether rd register is valid or nah
     logic [1:0][5:0] PACKs_rds [4:0];  //2 rds i've been talking about
     logic [1:0]  PACKs_blk     [4:0]; //2 per pack, whether instr was loaded or blocked
-    logic [5:0]  PACKs_waitrd [0:31];
+    logic [5:0]  PACKs_waitrd [0:31]; //registers of PACK thats pending
+    logic [5:0]  PACKs_waitra [0:31];
+    logic [5:0]  PACKs_waitrb [0:31];
+    logic [5:0]  PACKs_waitrc [0:31];
+
     logic [31:0] needs_slot;
 
     //just a big mux on operands, every flag i could possibly need(for now)
@@ -145,17 +151,17 @@ module SAM (
     //Simple round-robin fetching for now, gotta love randomely placed operands in the ISA
     //Also this is kinda expensive, but im afraid there is no way around it.
     logic  [4:0] PACK_cnt;
-    assign PACKs_blk[PACK_cnt][0] = (
-        (PACKs_rds [PACK_cnt][0] == instr_rd)
-        |(PACKs_rds[PACK_cnt][0] == instr_ra)
-        |(PACKs_rds[PACK_cnt][0] == instr_rb)
-        |(PACKs_rds[PACK_cnt][0] == instr_rc)
+    assign PACKs_blk[PACK_cnt][0] =(
+         (PACKs_rds [PACK_cnt][0] == instr_rd)
+        |(PACKs_rds [PACK_cnt][0] == instr_ra)
+        |(PACKs_rds [PACK_cnt][0] == instr_rb)
+        |(PACKs_rds [PACK_cnt][0] == instr_rc)
     );
-    assign PACKs_blk[PACK_cnt][1] = (
-        (PACKs_rds [PACK_cnt][1] == instr_rd)
-        |(PACKs_rds[PACK_cnt][1] == instr_ra)
-        |(PACKs_rds[PACK_cnt][1] == instr_rb)
-        |(PACKs_rds[PACK_cnt][1] == instr_rc)
+    assign PACKs_blk[PACK_cnt][1] =(
+         (PACKs_rds [PACK_cnt][1] == instr_rd)
+        |(PACKs_rds [PACK_cnt][1] == instr_ra)
+        |(PACKs_rds [PACK_cnt][1] == instr_rb)
+        |(PACKs_rds [PACK_cnt][1] == instr_rc)
     );
     logic [4:0] PACK_nxt;
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
@@ -172,6 +178,11 @@ module SAM (
                     PACKs_instrs[PACK_cnt] <= MM_instr;
                     //this is for a waiting instruction
                     PACKs_waitrd[PACK_cnt] <= instr_rd;
+                    PACKs_waitra[PACK_cnt] <= instr_ra;
+                    PACKs_waitrb[PACK_cnt] <= instr_rb;
+                    PACKs_waitrc[PACK_cnt] <= instr_rc;
+
+                    //Only slot 63 discards, ~&[5:4] trick doesn't work bc of uniforms.
                     needs_slot[PACK_cnt] <= ~&instr_rd;
                     new_instr <= 1'b0; //this is a prototype, alright?
                 end
@@ -232,8 +243,12 @@ module SAM (
     end : ISSUER
 
     logic [4:0] PACK_iss; //shout out big Nil
+    logic [5:0] ISS_a, ISS_b, ISS_c;
     always_ff @(posedge clk) begin : CRRY
         PACK_iss <= isscomb;
+        ISS_a    <= instr_a;
+        ISS_b    <= instr_b;
+        ISS_c    <= instr_c;
     end : CRRY
 
     //Two BRAM36s in True dual port mode give two independent 72bit reads
@@ -247,4 +262,16 @@ module SAM (
         TBL_data0 <= TBL[rom_addr0];
         TBL_data1 <= TBL[rom_addr1];
     end
+
+    //=> INIT (Initiate) <=//
+    //Initiate the register read
+
+    
+
+
+
+
+
+
+
 endmodule
