@@ -24,6 +24,7 @@ module SAM (
     logic [11:0] RF_wmsk;
     logic [31:0] RF_wdata [0:11][0:2];
     logic [31:0] PACK_regs[0:11][0:2];
+    logic [31:0] PACK_rdata[0:11][0:2];
 
     genvar lane, bank;
     generate
@@ -35,6 +36,7 @@ module SAM (
                         mem[RF_waddr[bank]] <= RF_wdata[lane][bank]; //write
                     end
                     PACK_regs[lane][bank] <= mem[RF_raddr[bank]]; //read
+                    PACK_rdata[lane][bank] <= PACK_regs[lane][bank];
                 end : BANK
             end : LANE
         end
@@ -146,9 +148,6 @@ module SAM (
     assign instr_ra = ra_used  ? instr[22:17] : 6'd63;
     assign instr_rb = rb_is_rd ? instr[28:23] : rb_used ? instr[16:11] : 6'd63;
     assign instr_rc = rc_used  ? instr[10:5]  : 6'd63;
-
-    //4 unifroms are stored in the LUTRAM
-    (* ram_style = "distributed" *) logic [31:0] UNIF [57:60];
 
     //Simple round-robin fetching for now, gotta love randomely placed operands in the ISA
     //Also this is kinda expensive, but im afraid there is no way around it.
@@ -263,7 +262,7 @@ module SAM (
     end : ISS_CRRY
 
     logic [1:0] ISS_a_bank, ISS_b_bank, ISS_c_bank;
-    logic       vanquished_a, vanquished_b, vanquished_c;
+    logic [0:0] vanquished_a, vanquished_b, vanquished_c;
     always_ff @(posedge clk or negedge rst_n) begin : VANQ_ST
         if (!rst_n) begin
             ISS_a_bank <= 2'b11;
@@ -276,12 +275,13 @@ module SAM (
             ISS_c_bank <= PACKs_waitrc[isscomb][5:4];
             ISS_hold   <= PACKs_conf[isscomb];
         end else begin
-            //I might be a little crazy
+            //I might be a little crazy, SAM can't issue on a stall cycle
             ISS_a_bank <= 2'b11;
             ISS_b_bank <= vanquished_b ? 2'b11 : ISS_b_bank;
             ISS_c_bank <= vanquished_c ? 2'b11 : ISS_c_bank;
-            ISS_hold   <= |ISS_hold ? ISS_hold - 2'd1 : 2'd0;
+            ISS_hold   <= |ISS_hold ? ISS_hold - 2'b1 : 2'b0;
         end
+
     end : VANQ_ST
 
     //Two BRAM36s in True dual port mode give two independent 72bit reads
@@ -313,14 +313,120 @@ module SAM (
 
     always_comb begin : VANQ
         for (int i = 0; i < 3; i++) begin
-            if begin
-                (vanquished_b & (ISS_b_bank == 2'(i))) RF_raddr[i] = {PACK_ISS, ISS_b[3:0]};
-            end else if begin
-                (vanquished_c & (ISS_c_bank == 2'(i))) RF_raddr[i] = {PACK_ISS, ISS_c[3:0]};
+            if (vanquished_b & (ISS_b_bank == 2'(i))) begin
+                RF_raddr[i] = {PACK_ISS, ISS_b[3:0]};
+            end else if (vanquished_c & (ISS_c_bank == 2'(i))) begin
+                RF_raddr[i] = {PACK_ISS, ISS_c[3:0]};
             end else begin
                 RF_raddr[i] = {PACK_ISS, ISS_a[3:0]};
             end
         end
     end : VANQ
+
+    logic [0:0] INIT_vanq_a, INIT_vanq_b, INIT_vanq_c;
+    logic [5:0] INIT_a, INIT_b, INIT_c;
+    always_ff @(posedge clk) begin
+        INIT_vanq_a <= vanquished_a;
+        INIT_vanq_b <= vanquished_b;
+        INIT_vanq_c <= vanquished_c;
+
+        INIT_a <= ISS_a;
+        INIT_b <= ISS_b;
+        INIT_c <= ISS_c;
+    end
+
+    //=> CONST (Constant) <=//
+    //Choose between consts or reg read
+
+    //10 constant values, each for integer and float equivalent
+    //And 4 uniforms per int and efp too
+    //Honestly its just that LUTRAM of that size is at least 32 entries so might as well
+    //Also UNIF looks cooler than CONSTs so im keepign it
+    (* ram_style = "distributed" *) logic [31:0] UNIF [0:31];
+    initial begin
+        UNIF[0]  = 32'h0000_0001; //48 int 1
+        UNIF[1]  = 32'hFFFF_FFFF; //49 int -1
+        UNIF[2]  = 32'h0000_0002; //50 int 2
+        UNIF[3]  = 32'h0000_0004; //51 int 4
+        UNIF[4]  = 32'h0000_0008; //52 int 8
+        UNIF[5]  = 32'h0000_000C; //53 int 12
+        UNIF[6]  = 32'h0000_00FF; //54 int 255
+        UNIF[7]  = 32'h0000_FFFF; //55 int 0xFFFF
+        UNIF[8]  = 32'h0000_001F; //56 int 31
+        UNIF[9]  = 32'h0000_0000; //57 int U0
+        UNIF[10] = 32'h0000_0000; //58 int U1
+        UNIF[11] = 32'h0000_0000; //59 int U2
+        UNIF[12] = 32'h0000_0000; //60 int U3
+        UNIF[13] = 32'h0000_0000; //61 int GUCH_ID
+        UNIF[14] = 32'h0000_0000; //62 int PACK_ID
+        UNIF[15] = 32'h0000_0000; //63 int 0 / discard
+        UNIF[16] = 32'h4000_0000; //48 efp 1.0
+        UNIF[17] = 32'hC000_0000; //49 efp -1.0
+        UNIF[18] = 32'h3F00_0000; //50 efp 0.5
+        UNIF[19] = 32'h4100_0000; //51 efp 2.0
+        UNIF[20] = 32'h3E00_0000; //52 efp 0.25
+        UNIF[21] = 32'h4200_0000; //53 efp 4.0
+        UNIF[22] = 32'h3D45_F307; //54 efp 1/(2pi)
+        UNIF[23] = 32'h4071_5476; //55 efp log2(e)
+        UNIF[24] = 32'h3F62_E430; //56 efp ln2
+        UNIF[25] = 32'h0000_0000; //57 efp U0
+        UNIF[26] = 32'h0000_0000; //58 efp U1
+        UNIF[27] = 32'h0000_0000; //59 efp U2
+        UNIF[28] = 32'h0000_0000; //60 efp U3
+        UNIF[29] = 32'h0000_0000; //61 efp GUCH_ID
+        UNIF[30] = 32'h0000_0000; //62 efp PACK_ID
+        UNIF[31] = 32'h0000_0000; //63 efp 0 / discard
+    end
+
+    logic [31:0] const_a, const_b, const_c;
+    always_ff @(posedge clk) begin
+        const_a <= UNIF[{efp, INIT_a[3:0]}];
+        const_b <= UNIF[{efp, INIT_b[3:0]}];
+        const_c <= UNIF[{efp, INIT_c[3:0]}];
+    end
+
+    logic [0:0] CONST_vanq_a, CONST_vanq_b, CONST_vanq_c;
+    logic [1:0] CONST_sel_a, CONST_sel_b, CONST_sel_c;
+    always_ff @(posedge clk) begin
+        CONST_vanq_a <= INIT_vanq_a;
+        CONST_vanq_b <= INIT_vanq_b;
+        CONST_vanq_c <= INIT_vanq_c;
+
+        CONST_sel_a <= INIT_a[5:4];
+        CONST_sel_b <= INIT_b[5:4];
+        CONST_sel_c <= INIT_c[5:4];
+    end
+
+    //=> REG (Register) <=//
+    //Register this shit, for every lane mind you
+    logic [31:0] a [0:11], b [0:11], c [0:11];
+    always_ff @(posedge clk) begin
+        for (int i = 0; i < 12; i++) begin
+            if (CONST_vanq_a | &CONST_sel_a) begin
+                unique case (CONST_sel_a)
+                    2'b00: a[i] <= PACK_rdata[i][0];
+                    2'b01: a[i] <= PACK_rdata[i][1];
+                    2'b10: a[i] <= PACK_rdata[i][2];
+                    2'b11: a[i] <= const_a;
+                endcase
+            end
+            if (CONST_vanq_b | &CONST_sel_b) begin
+                unique case (CONST_sel_b)
+                    2'b00: b[i] <= PACK_rdata[i][0];
+                    2'b01: b[i] <= PACK_rdata[i][1];
+                    2'b10: b[i] <= PACK_rdata[i][2];
+                    2'b11: b[i] <= const_b;
+                endcase
+            end
+            if (CONST_vanq_c | &CONST_sel_c) begin
+                unique case (CONST_sel_c)
+                    2'b00: c[i] <= PACK_rdata[i][0];
+                    2'b01: c[i] <= PACK_rdata[i][1];
+                    2'b10: c[i] <= PACK_rdata[i][2];
+                    2'b11: c[i] <= const_c;
+                endcase
+            end
+        end
+    end
 
 endmodule
