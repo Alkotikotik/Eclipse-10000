@@ -341,6 +341,9 @@ module SAM (
     //10 constant values, each for integer and float equivalent
     //And 4 uniforms per int and efp too
     //Honestly its just that LUTRAM of that size is at least 32 entries so might as well
+    //Also PACK_ID and GUCH_ID are only for int mode, first of all they need like
+    //150LUTs to implemnt in efp, and second they are kinda useless in efp, at
+    //least i assume so.
     //Also UNIF looks cooler than CONSTs so im keepign it
     (* ram_style = "distributed" *) logic [31:0] UNIF [0:31];
     initial begin
@@ -373,8 +376,8 @@ module SAM (
         UNIF[26] = 32'h0000_0000; //58 efp U1
         UNIF[27] = 32'h0000_0000; //59 efp U2
         UNIF[28] = 32'h0000_0000; //60 efp U3
-        UNIF[29] = 32'h0000_0000; //61 efp GUCH_ID
-        UNIF[30] = 32'h0000_0000; //62 efp PACK_ID
+        UNIF[29] = 32'h3801_0101; //61 efp 1/255
+        UNIF[30] = 32'h47FE_0000; //62 efp 255.0
         UNIF[31] = 32'h0000_0000; //63 efp 0 / discard
     end
 
