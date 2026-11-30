@@ -5,11 +5,11 @@ module SAM (
 
     //23bits for 32MB of SDRAM
     output logic [22:0] PC,
-    output logic [4:0]  PACK_PC;
+    output logic [4:0]  PACK_PC,
     //fixed 32bit instructions, i think its nice
     input  logic [31:0] MM_instr,
-    input  logic new_instr //set to 1 when new instruction has been loaded
-    output logic acc_instr; //accepted instr
+    input  logic new_instr, //set to 1 when new instruction has been loaded
+    output logic acc_instr //accepted instr
 );
 
     //=> ISS (Issue) <=//
@@ -37,16 +37,16 @@ module SAM (
                     end
                     PACK_regs[lane][bank] <= mem[RF_raddr[bank]]; //read
                     PACK_rdata[lane][bank] <= PACK_regs[lane][bank];
-                end : BANK
-            end : LANE
-        end
+                end
+            end : BANK
+        end : LANE
     endgenerate
 
 
     typedef enum logic [1:0] {
         FREE,
         FETCH,
-        INSTR,
+        INSTR
     } PACK_sts;
     //So in SIMT PACKs can issue instruction even if previos issue of that
     //exact PACK hasn't finished. The only issue is the hazard of using
@@ -55,13 +55,13 @@ module SAM (
     //that are in the pipeline and if PACK wants to issue an instruction it
     //has to make sure they don't collide. 5 bits to address a PACK btw
     //My encoding is (85 total bits):
-    logic [31:0] PACKs_instrs  [4:0];
-    logic [22:0] PACKs_PCs     [4:0];
-    logic [11:0] PACKs_msks    [4:0];     //valid/invalid mask for each GUCH for divergence
-    PACK_sts     PACKs_sts     [4:0];    //states: free / needs fetch / instr buffered
-    logic [1:0]  PACKs_used    [4:0];   //Whether rd register is valid or nah
-    logic [1:0][5:0] PACKs_rds [4:0];  //2 rds i've been talking about
-    logic [1:0]  PACKs_blk     [4:0]; //2 per pack, whether instr was loaded or blocked
+    logic [31:0] PACKs_instrs  [0:31];
+    logic [22:0] PACKs_PCs     [0:31];
+    logic [11:0] PACKs_msks    [0:31];     //valid/invalid mask for each GUCH for divergence
+    PACK_sts     PACKs_sts     [0:31];    //states: free / needs fetch / instr buffered
+    logic [1:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
+    logic [1:0][5:0] PACKs_rds [0:31];  //2 rds i've been talking about
+    logic [1:0]  PACKs_blk     [0:31]; //2 per pack, whether instr was loaded or blocked
     logic [5:0]  PACKs_waitrd [0:31]; //registers of PACK thats pending
     logic [5:0]  PACKs_waitra [0:31];
     logic [5:0]  PACKs_waitrb [0:31];
@@ -77,7 +77,7 @@ module SAM (
 
     //ALU here is misc GUCH ops, like i2f, add/sub shift etc
     logic [5:0] alu_op;
-    assign alu_op = instr[10:5];
+    assign alu_op = MM_instr[10:5];
 
     logic  ALU_cmp, ALU_rb;
     assign ALU_cmp =  alu_op[5:3] == 3'b100;
@@ -114,19 +114,19 @@ module SAM (
             end
             3'b010: begin //XMU
                 {rd_used, ra_used} = 2'b11;
-                rb_used   = (instr[4:1] == 4'b1000) | (instr[4:1] == 4'b1001) | (instr[4:1] == 4'b1111);
-                rc_used   = instr[4:1] == 4'b1111;
+                rb_used   = (MM_instr[4:1] == 4'b1000) | (MM_instr[4:1] == 4'b1001) | (MM_instr[4:1] == 4'b1111);
+                rc_used   = MM_instr[4:1] == 4'b1111;
                 XMU_instr = 1'b1;
             end
             3'b011: begin //MEM
                 ra_used   = 1'b1;
-                rd_used   = instr[2:0] == 3'b000;
-                rb_is_rd  = instr[2:0] == 3'b001;
+                rd_used   = MM_instr[2:0] == 3'b000;
+                rb_is_rd  = MM_instr[2:0] == 3'b001;
                 MEM_instr = 1'b1;
             end
             3'b100: begin //GUCH
                 GUCH_instr = 1'b1;
-                unique case (instr[4:2])
+                unique case (MM_instr[4:2])
                     //i love sv for that, and overall too
                     3'b000:         {ra_used, rb_used, rc_used} = 3'b111;
                     3'b001, 3'b011: {rd_used, ra_used, rb_used, rc_used} = 4'b1111;
@@ -144,10 +144,10 @@ module SAM (
     end : REG_MUX
 
     //6'd63 means discard. And yeah thats pretty clean if you ask me
-    assign instr_rd = rd_is_rc ? instr[10:5]  : rd_used ? instr[28:23] : 6'd63;
-    assign instr_ra = ra_used  ? instr[22:17] : 6'd63;
-    assign instr_rb = rb_is_rd ? instr[28:23] : rb_used ? instr[16:11] : 6'd63;
-    assign instr_rc = rc_used  ? instr[10:5]  : 6'd63;
+    assign instr_rd = rd_is_rc ? MM_instr[10:5]  : rd_used ? MM_instr[28:23] : 6'd63;
+    assign instr_ra = ra_used  ? MM_instr[22:17] : 6'd63;
+    assign instr_rb = rb_is_rd ? MM_instr[28:23] : rb_used ? MM_instr[16:11] : 6'd63;
+    assign instr_rc = rc_used  ? MM_instr[10:5]  : 6'd63;
 
     //Simple round-robin fetching for now, gotta love randomely placed operands in the ISA
     //Also this is kinda expensive, but im afraid there is no way around it.
@@ -176,7 +176,7 @@ module SAM (
             PACK_cnt <= 5'h0;
         end else begin
             PACK_nxt <= PACK_cnt + 5'h1;
-            if (instr_new) begin
+            if (new_instr) begin
                 //fetch next one
                 PACK_cnt <= PACK_nxt;
                 PC <= PACKs_PCs[PACK_nxt];
@@ -236,16 +236,16 @@ module SAM (
     //if first slot is used, second one gotta be unused.
     //If first is unused, then we're good.
     logic  free;
-    assign free = PACKs_used[isscomb][0];
+    assign free = PACKs_used[isscomb[4:0]][0];
     always_ff @(posedge clk) begin : ISSUER
         if (issued) begin
-            PACKs_PCs [isscomb]       <= PACKs_PCs[isscomb] + 23'h1; //inc by 32 bits, 4byte addressible
-            PACKs_msks[isscomb]       <= 12'hFFF; //all active for now
-            PACKs_sts [isscomb]       <= FETCH;
-            if (needs_slot[isscomb]) begin
-                PACKs_used[isscomb][free] <= needs_slot[isscomb]; //nice comeback
-                PACKs_rds [isscomb][free] <= PACKs_waitrd[isscomb];
-                PACKs_blk [isscomb][free] <= 1'b0; //if issued its good
+            PACKs_PCs [isscomb[4:0]]       <= PACKs_PCs[isscomb[4:0]] + 23'h1; //inc by 32 bits, 4byte addressible
+            PACKs_msks[isscomb[4:0]]       <= 12'hFFF; //all active for now
+            PACKs_sts [isscomb[4:0]]       <= FETCH;
+            if (needs_slot[isscomb[4:0]]) begin
+                PACKs_used[isscomb[4:0]][free] <= needs_slot[isscomb[4:0]]; //nice comeback
+                PACKs_rds [isscomb[4:0]][free] <= PACKs_waitrd[isscomb[4:0]];
+                PACKs_blk [isscomb[4:0]][free] <= 1'b0; //if issued its good
             end
         end
     end : ISSUER
@@ -260,14 +260,14 @@ module SAM (
     always_ff @(posedge clk) begin : ISS_CRRY
         if (issued) begin
             PACK_ISS  <= isscomb[4:0];
-            ISS_a     <= PACKs_waitra[isscomb];
-            ISS_b     <= PACKs_waitrb[isscomb];
-            ISS_c     <= PACKs_waitrc[isscomb];
+            ISS_a     <= PACKs_waitra[isscomb[4:0]];
+            ISS_b     <= PACKs_waitrb[isscomb[4:0]];
+            ISS_c     <= PACKs_waitrc[isscomb[4:0]];
 
             ISS_slot  <= free;
-            ISS_msk   <= PACKs_msks[isscomb];
-            ISS_instr <= PACKs_instrs[isscomb];
-            ISS_rd    <= PACKs_waitrd[isscomb];
+            ISS_msk   <= PACKs_msks[isscomb[4:0]];
+            ISS_instr <= PACKs_instrs[isscomb[4:0]];
+            ISS_rd    <= PACKs_waitrd[isscomb[4:0]];
         end
     end : ISS_CRRY
 
@@ -286,10 +286,10 @@ module SAM (
             ISS_hold   <= 2'd0;
             isINIT_valid <= 1'b0;
         end else if (issued) begin
-            ISS_a_bank <= PACKs_waitra[isscomb][5:4];
-            ISS_b_bank <= PACKs_waitrb[isscomb][5:4];
-            ISS_c_bank <= PACKs_waitrc[isscomb][5:4];
-            ISS_hold   <= PACKs_conf  [isscomb];
+            ISS_a_bank <= PACKs_waitra[isscomb[4:0]][5:4];
+            ISS_b_bank <= PACKs_waitrb[isscomb[4:0]][5:4];
+            ISS_c_bank <= PACKs_waitrc[isscomb[4:0]][5:4];
+            ISS_hold   <= PACKs_conf  [isscomb[4:0]];
             isINIT_valid <= 1'b1;
         end else begin
             //I might be a little crazy, SAM can't issue on a stall cycle
@@ -309,6 +309,7 @@ module SAM (
         $readmemh("transcendentals.mem", TBL);
     end
     logic [71:0] TBL_data0, TBL_data1;
+    logic [9:0]  rom_addr0, rom_addr1;
     always_ff @(posedge clk) begin
         TBL_data0 <= TBL[rom_addr0];
         TBL_data1 <= TBL[rom_addr1];
