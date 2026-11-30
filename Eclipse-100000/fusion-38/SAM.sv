@@ -152,13 +152,14 @@ module SAM (
     //Simple round-robin fetching for now, gotta love randomely placed operands in the ISA
     //Also this is kinda expensive, but im afraid there is no way around it.
     logic  [4:0] PACK_cnt;
-    assign PACKs_blk[PACK_cnt][0] =(
+    logic  [1:0] blk_comb;
+    assign blk_comb[0] =(
          (PACKs_rds [PACK_cnt][0] == instr_rd)
         |(PACKs_rds [PACK_cnt][0] == instr_ra)
         |(PACKs_rds [PACK_cnt][0] == instr_rb)
         |(PACKs_rds [PACK_cnt][0] == instr_rc)
     );
-    assign PACKs_blk[PACK_cnt][1] =(
+    assign blk_comb[1] =(
          (PACKs_rds [PACK_cnt][1] == instr_rd)
         |(PACKs_rds [PACK_cnt][1] == instr_ra)
         |(PACKs_rds [PACK_cnt][1] == instr_rb)
@@ -174,8 +175,10 @@ module SAM (
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
         if (!rst_n) begin //long time no see rst...
             PACK_cnt <= 5'h0;
+            acc_instr <= 1'b0;
         end else begin
             PACK_nxt <= PACK_cnt + 5'h1;
+            acc_instr <= 1'b0;
             if (new_instr) begin
                 //fetch next one
                 PACK_cnt <= PACK_nxt;
@@ -189,10 +192,11 @@ module SAM (
                     PACKs_waitrb[PACK_cnt] <= instr_rb;
                     PACKs_waitrc[PACK_cnt] <= instr_rc;
                     PACKs_conf  [PACK_cnt] <= {&coll, |coll & ~&coll};
+                    PACKs_blk   [PACK_cnt] <= blk_comb;
 
                     //Only slot 63 discards, ~&[5:4] trick doesn't work bc of uniforms.
                     needs_slot[PACK_cnt] <= ~&instr_rd;
-                    new_instr <= 1'b0; //this is a prototype, alright?
+                    acc_instr <= 1'b1;
                 end
             end
         end
@@ -245,7 +249,7 @@ module SAM (
             if (needs_slot[isscomb[4:0]]) begin
                 PACKs_used[isscomb[4:0]][free] <= needs_slot[isscomb[4:0]]; //nice comeback
                 PACKs_rds [isscomb[4:0]][free] <= PACKs_waitrd[isscomb[4:0]];
-                PACKs_blk [isscomb[4:0]][free] <= 1'b0; //if issued its good
+                //if issued its good
             end
         end
     end : ISSUER
@@ -465,13 +469,14 @@ module SAM (
 
     //=> REG (Register) <=//
     //Register this shit, for every lane mind you
+    //Also bigass decoder for every GUCH signal
     logic [31:0] a [0:11], b [0:11], c [0:11];
     logic [0:0]  REG_fire, REG_slot;
     logic [4:0]  REG_pack;
     logic [5:0]  REG_rd;
     logic [31:0] REG_instr;
     logic [11:0] REG_msk;
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk) begin : READ
         for (int i = 0; i < 12; i++) begin
             if (CONST_vanq_a[i] | &CONST_sel_a[i]) begin
                 unique case (CONST_sel_a[i])
@@ -505,5 +510,32 @@ module SAM (
         REG_msk   <= CONST_msk;
         REG_rd    <= CONST_rd;
         REG_slot  <= CONST_slot;
-    end
+    end : READ
+
+    //its gonna be a long ride, bundle by offsets
+    logic [3:0] zero_off;
+    logic [9:0] one_off;
+    always_ff @(posedge clk) : DECODER
+        
+
+    end : DECODER
+
+    //=> ST (Showtime) <=//
+    //There we go babyy
+    genvar GUCH
+    generate
+        for (GUCH = 0; GUCH < 12; GUCH++) begin : GUCH
+            GUCH GUCH(
+                .clk(clk),
+                .efp_op(efp_op), .int_op(int_op), .int_mul(int_mul), .cmp_signed(cmp_signed), .neg_p(neg_p), .neg_c
+
+
+
+
+                .a(a[i]), .b(b[i]), .c(c[i]),
+                .result(result[i]),
+                .cmp_tru(cmp_tru[i])
+            );
+        end
+    endgenerate
 endmodule
