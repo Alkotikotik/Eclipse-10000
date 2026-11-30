@@ -27,9 +27,9 @@ module GUCH (
     //yeah i think it is pretty uselss, but its so cool, i have to implement it.
     //
     input logic [8:0] cexp_const,
-    input logic [6:0] OPMODE1, OPMODE2, OPMODE3,
+    input logic [6:0] OPMODE2, OPMODE3,
     input logic [4:0] INMODE1, INMODE2,
-    input logic [3:0] ALUMODE, ALUMODE3,
+    input logic [3:0] ALUMODE3,
 
     input logic [31:0] a, b, c,
 
@@ -258,11 +258,11 @@ module GUCH (
         //Btw this signal should theoretically be in DGAF1, however why don't
         //just delay it in SM? Thats what I thought too. It only saves ffs,
         //but hey, ill take it.
-        .ALUMODE({ALUMODE[3:2], ALUMODE[1:0] | {2{DGAF0_sub_mags}}}),//Bc float isn't two's compliment
+        .ALUMODE({2'b00, {2{DGAF0_sub_mags}}}),//Bc float isn't two's compliment
         .CARRYINSEL(3'b000),
         .CLK(clk),
         .INMODE(INMODE1),//One for float ops, one for FFMA
-        .OPMODE(OPMODE1),
+        .OPMODE(7'b0110101),
         //Its two's comlimetn so top bit gotta be 0
         .A({6'b0, PREA_a[23:0]}),
         .B({1'b0, PREA_b[16:0]}),
@@ -407,7 +407,7 @@ module GUCH (
     always_ff @(posedge clk) begin : DGAF1_C
         C_alig3 <= C_alig2;
         C_alig3_int <= DGAF0_c_int ? C_alig1[47:46] : 2'b00;
-        DGAF1_ALUMODE <= {ALUMODE[3:2], ALUMODE[1:0] | {2{DGAF0_sub_mags}}};
+        DGAF1_ALUMODE <= {2'b00, {2{DGAF0_sub_mags}}};
         DGAF1_sticky <= DGAF1_sticky_comb;
     end : DGAF1_C
 

@@ -513,10 +513,18 @@ module SAM (
     end : READ
 
     //its gonna be a long ride, bundle by offsets
-    logic [3:0] zero_off;
-    logic [9:0] one_off;
+    logic [16:0] zero_off;
+    logic [10:0] one_off; //inmode last 5bits
+    logic [4:0]  INMODE2;
+    logic [0:0]  int_mul;
+    logic [6:0]  OPMODE2;
+    logic [9:0]  five_off; //OPMODE3, ALUMODE3
+    logic [1:0]  secret_code;
+    logic [0:0]  abs_efp;
+    logic [0:0]  sat_01;
+
     always_ff @(posedge clk) : DECODER
-        
+
 
     end : DECODER
 
