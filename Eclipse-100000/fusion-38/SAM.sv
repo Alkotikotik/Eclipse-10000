@@ -79,9 +79,10 @@ module SAM (
     logic [5:0] alu_op;
     assign alu_op = MM_instr[10:5];
 
-    logic  ALU_cmp, ALU_rb;
+    logic  ALU_cmp, ALU_rb, ALU_rc;
     assign ALU_cmp =  alu_op[5:3] == 3'b100;
     assign ALU_rb  = (alu_op[5:3] == 3'b000) | (alu_op[5:2] == 4'b0010) | ALU_cmp;
+    assign ALU_rc  = ((alu_op[5:3] == 3'b001) & |alu_op[1:0]) | (alu_op[5:3] == 3'b010);
 
     //So it was pretty bad just now, but I realized that my ISA kinda sucked,
     //so I re-encoded everything, now every register is in the same field. But
@@ -89,7 +90,7 @@ module SAM (
     //those signals below. Turns out it drastically improves the decoding,
     //from 91LUTs to 24LUTs of muxes, but it might be a little bit more
     //confusing, but i would consider it as a real "tradeoff" or something.
-    logic  rd_used, ra_used, rb_used, rc_used, rd_is_rc, rb_is_rd;
+    logic  rd_used, ra_used, rb_used, rc_used, rd_is_rc, rb_is_rd, rc_is_ra;
     always_comb begin : REG_MUX
         //reset them every time, just in case
         rd_used    = 1'b0;
@@ -98,6 +99,7 @@ module SAM (
         rc_used    = 1'b0;
         rd_is_rc   = 1'b0;
         rb_is_rd   = 1'b0;
+        rc_is_ra   = 1'b0;
         FMA_instr  = 1'b0;
         IFMA_instr = 1'b0;
         XMU_instr  = 1'b0;
@@ -132,8 +134,9 @@ module SAM (
                     3'b001, 3'b011: {rd_used, ra_used, rb_used, rc_used} = 4'b1111;
                     3'b010:         {rd_used, ra_used, rb_used} = 3'b111;
                     3'b100: begin
-                        ra_used = 1'b1;
-                        rd_used = ~ALU_cmp;
+                        ra_used  = ~ALU_rc;
+                        rc_is_ra = ALU_rc;
+                        rd_used  = ~ALU_cmp;
                         rb_used = ALU_rb;
                     end
                     default: ;
@@ -147,7 +150,7 @@ module SAM (
     assign instr_rd = rd_is_rc ? MM_instr[10:5]  : rd_used ? MM_instr[28:23] : 6'd63;
     assign instr_ra = ra_used  ? MM_instr[22:17] : 6'd63;
     assign instr_rb = rb_is_rd ? MM_instr[28:23] : rb_used ? MM_instr[16:11] : 6'd63;
-    assign instr_rc = rc_used  ? MM_instr[10:5]  : 6'd63;
+    assign instr_rc = rc_is_ra ? MM_instr[22:17] : rc_used  ? MM_instr[10:5]  : 6'd63;
 
     //Simple round-robin fetching for now, gotta love randomely placed operands in the ISA
     //Also this is kinda expensive, but im afraid there is no way around it.
@@ -439,7 +442,7 @@ module SAM (
     (* keep = "true" *) logic [0:0] CONST_vanq_a [0:11], CONST_vanq_b [0:11], CONST_vanq_c [0:11];
     (* keep = "true" *) logic [1:0] CONST_sel_a  [0:11], CONST_sel_b  [0:11], CONST_sel_c  [0:11];
     logic [0:0]  isGUCH_IDa, isGUCH_IDb, isGUCH_IDc;
-    logic [0:0]  CONST_fire, CONST_slot;
+    logic [0:0]  CONST_fire, CONST_slot, CONST_abs_a;
     logic [4:0]  CONST_pack;
     logic [5:0]  CONST_rd;
     logic [31:0] CONST_instr;
@@ -465,6 +468,7 @@ module SAM (
         CONST_msk   <= INIT_msk;
         CONST_rd    <= INIT_rd;
         CONST_slot  <= INIT_slot;
+        CONST_abs_a <= (INIT_instr[31:29] == 3'b000) & INIT_instr[2];
     end
 
     //=> REG (Register) <=//
@@ -485,6 +489,9 @@ module SAM (
                     2'b10: a[i] <= PACK_rdata[i][2];
                     2'b11: a[i] <= const_a | (isGUCH_IDa ? 32'(i) : 32'h0);
                 endcase
+            end
+            if (CONST_abs_a) begin
+                a[i][31] <= 1'b0;
             end
             if (CONST_vanq_b[i] | &CONST_sel_b[i]) begin
                 unique case (CONST_sel_b[i])
@@ -512,37 +519,205 @@ module SAM (
         REG_slot  <= CONST_slot;
     end : READ
 
-    //its gonna be a long ride, bundle by offsets
+
+    //its gonna be a long ride
+    logic [8:0] dec_cexp;
+    logic [5:0] dec_int_sh;
+    logic [4:0] dec_inmode;
+    logic [6:0] dec_OPMODE2, dec_OPMODE3;
+    logic [3:0] dec_ALUMODE3;
+    logic [1:0] dec_secret_code;
+    logic [0:0] dec_efp_op, dec_int_op, dec_int_mul, dec_cmp_signed, dec_neg_p, dec_neg_c;
+    logic [0:0] dec_sh_shr, dec_sh_var, dec_abs_efp, dec_sat_01;
+    //Alright so this little guy was a DECODER_JR previosely, but now im
+    //realizing that its a DECODER_MJ. Just feels better to decode in
+    //always_comb, additionally signals are avaliable straight away so its
+    //simpler too. And yes this is very scary, but its actually just decoding
+    //if instructions and turning it into GUCH signals.
+    always_comb begin : DECODER_MJ
+        dec_efp_op      = 1'b0;
+        dec_int_op      = 1'b1;
+        dec_int_mul     = 1'b0;
+        dec_cmp_signed  = 1'b0;
+        dec_neg_p       = 1'b0;
+        dec_neg_c       = 1'b0;
+        dec_sh_shr      = 1'b0;
+        dec_sh_var      = 1'b0;
+        dec_abs_efp     = 1'b0;
+        dec_sat_01      = 1'b0;
+        dec_secret_code = 2'b00;
+        dec_int_sh      = 6'd25;
+        dec_cexp        = 9'd28;
+        dec_inmode      = 5'b00000;
+        dec_OPMODE2     = 7'b0001100;
+        dec_OPMODE3     = 7'b0010011;
+        dec_ALUMODE3    = 4'b0000;
+        unique case (CONST_instr[31:29])
+            3'b000: begin //FMA
+                {dec_efp_op, dec_int_op} = 2'b10;
+                dec_int_sh  = 6'd0;
+                dec_OPMODE2 = 7'b1010101;
+                dec_OPMODE3 = 7'b0011100;
+                {dec_neg_p, dec_neg_c} = CONST_instr[4:3];
+                {dec_abs_efp, dec_sat_01} = CONST_instr[1:0];
+            end
+            3'b001: begin //IFMA
+                dec_int_mul = 1'b1;
+                dec_int_sh  = 6'd45 - {1'b0, CONST_instr[28:24]};
+                dec_cexp    = 9'd52 - {4'b0, CONST_instr[28:24]};
+                dec_OPMODE2 = 7'b1010101;
+                dec_OPMODE3 = 7'b0010101;
+                {dec_cmp_signed, dec_neg_c, dec_neg_p} = CONST_instr[4:2];
+            end
+            3'b100: begin //GUCH
+                unique case (CONST_instr[4:2])
+                    3'b000: begin //FCMP
+                        {dec_efp_op, dec_int_op} = 2'b10;
+                        dec_int_sh  = 6'd0;
+                        dec_cexp    = 9'd28 - {{5{CONST_instr[28]}}, CONST_instr[28:25]};
+                        dec_OPMODE2 = 7'b1010101;
+                        dec_OPMODE3 = 7'b0011100;
+                        dec_secret_code = CONST_instr[24:23];
+                        {dec_neg_p, dec_neg_c} = {CONST_instr[1], ~CONST_instr[0]};
+                    end
+                    3'b001: begin //IMMAD
+                        dec_int_mul = 1'b1;
+                        dec_int_sh  = 6'd45;
+                        dec_cexp    = 9'd52;
+                        dec_OPMODE2 = 7'b1010101;
+                        dec_OPMODE3 = 7'b0010101;
+                        {dec_cmp_signed, dec_neg_p, dec_neg_c} = {CONST_instr[1], ~CONST_instr[1], CONST_instr[0]};
+                    end
+                    3'b010: begin //LOMUL
+                        dec_int_mul = 1'b1;
+                        dec_int_sh  = 6'd45 - {1'b0, CONST_instr[9:5]};
+                        dec_cexp    = 9'd127;
+                        dec_OPMODE2 = 7'b1010101;
+                        dec_OPMODE3 = 7'b0010101;
+                    end
+                    3'b011: begin //HIMUL
+                        dec_int_sh  = 6'd37;
+                        dec_cexp    = 9'd52;
+                        dec_inmode  = 5'b00110;
+                        dec_OPMODE2 = 7'b1010101;
+                        dec_OPMODE3 = 7'b0010000;
+                        dec_neg_p   = 1'b1;
+                    end
+                    3'b100: begin //ALU aka minor GUCH ops
+                        unique casez (CONST_instr[10:5]) //casez allows for ?? in cases which means "dgaf about those"
+                            6'b000000: ; //ADD
+                            6'b000001: dec_ALUMODE3 = 4'b0011; //SUB
+                            6'b000010: dec_ALUMODE3 = 4'b1100; //AND
+                            6'b000011: {dec_OPMODE3, dec_ALUMODE3} = {7'b0011011, 4'b1100}; //OR
+                            6'b000100: dec_ALUMODE3 = 4'b0100; //XOR
+                            6'b000101: begin //PREMUL
+                                dec_int_sh  = 6'd21;
+                                dec_cexp    = 9'd127;
+                                dec_OPMODE2 = 7'b1010101;
+                                dec_OPMODE3 = 7'b0010000;
+                                dec_neg_p   = 1'b1;
+                            end
+                            6'b0010??, 6'b0011??: begin //SHL SHR SRA, SHLI SHRI SRAI
+                                dec_inmode  = 5'b00010;
+                                dec_OPMODE3 = 7'b0010000;
+                                dec_sh_var  = ~CONST_instr[7];
+                                dec_sh_shr  = |CONST_instr[6:5];
+                                unique case (CONST_instr[6:5])
+                                    2'b00: {dec_int_sh, dec_cexp} = {6'd25 + {1'b0, CONST_instr[15:11] & {5{CONST_instr[7]}}}, 9'd127};
+                                    2'b01: {dec_int_sh, dec_cexp} = {6'd45 - {1'b0, CONST_instr[15:11] & {5{CONST_instr[7]}}}, 9'd52};
+                                    2'b10: {dec_int_sh, dec_cexp} = {6'd29 - {1'b0, CONST_instr[15:11] & {5{CONST_instr[7]}}}, 9'd36};
+                                    2'b11: ;
+                                endcase
+                                if (|CONST_instr[6:5]) begin
+                                    dec_OPMODE2 = 7'b1010101;
+                                end
+                            end
+                            6'b010000: begin //I2F
+                                dec_int_op  = 1'b0;
+                                dec_int_sh  = 6'd32;
+                                dec_cexp    = 9'd36;
+                                dec_inmode  = 5'b00010;
+                                dec_OPMODE2 = 7'b1010101;
+                                dec_OPMODE3 = 7'b0010000;
+                            end
+                            6'b0101??: begin //F2I
+                                dec_efp_op  = 1'b1;
+                                dec_int_sh  = 6'd44;
+                                dec_cexp    = 9'd75;
+                                dec_inmode  = 5'b00010;
+                                dec_OPMODE2 = 7'b1010101;
+                                dec_OPMODE3 = 7'b0010000;
+                                dec_secret_code = CONST_instr[6:5];
+                            end
+                            6'b100???: begin //ICMP
+                                dec_int_sh   = 6'd24;
+                                dec_ALUMODE3 = 4'b0011;
+                                dec_cmp_signed  = CONST_instr[7];
+                                dec_secret_code = CONST_instr[6:5];
+                            end
+                        endcase
+                    end
+                endcase
+            end
+        endcase
+    end : DECODER_MJ
+
+    //Bundle by offsets, s expected SAM_reqs is very useful
     logic [16:0] zero_off;
-    logic [10:0] one_off; //inmode last 5bits
+    logic [9:0]  one_off; //inmode last 5bits
+    //dly inmode1 for inmode2
     logic [4:0]  INMODE2;
     logic [0:0]  int_mul;
     logic [6:0]  OPMODE2;
-    logic [9:0]  five_off; //OPMODE3, ALUMODE3
+    logic [10:0] five_off; //OPMODE3, ALUMODE3
     logic [1:0]  secret_code;
     logic [0:0]  abs_efp;
     logic [0:0]  sat_01;
+    logic [32:0] late_off [0:13];
+    always_ff @(posedge clk) begin : DECODER_JR
+        zero_off    <= {dec_cexp, dec_int_sh, dec_int_op, dec_efp_op};
+        late_off[0] <= {dec_sat_01, dec_abs_efp, dec_secret_code, dec_OPMODE3, dec_ALUMODE3, dec_OPMODE2, dec_int_mul,
+                        dec_inmode, dec_sh_var, dec_sh_shr, dec_cmp_signed, dec_neg_c, dec_neg_p};
+        //So this is a really cool thing, this is basically a 13 DLY stages.
+        //Just read it, no need for words.
+        for (int k = 1; k < 14; k++) begin
+            late_off[k] <= late_off[k - 1];
+        end
+    end : DECODER_JR
 
-    always_ff @(posedge clk) : DECODER
-
-
-    end : DECODER
+    always_comb begin : DLY //this guy looks really small somehow
+        one_off = late_off[1][9:0];
+        INMODE2 = late_off[2][9:5];
+        int_mul = late_off[3][10];
+        OPMODE2 = late_off[4][17:11];
+        five_off = late_off[5][28:18];
+        secret_code = late_off[11][30:29];
+        abs_efp = late_off[12][31];
+        sat_01 = late_off[13][32];
+    end : DLY
 
     //=> ST (Showtime) <=//
-    //There we go babyy
-    genvar GUCH
+    //Showtime babyy
+    logic [31:0] result [0:11];
+    logic [11:0] cmp_tru;
+    genvar GUCH;
     generate
-        for (GUCH = 0; GUCH < 12; GUCH++) begin : GUCH
-            GUCH GUCH(
+        for (GUCH = 0; GUCH < 12; GUCH++) begin
+            GUCH GUCH (
                 .clk(clk),
-                .efp_op(efp_op), .int_op(int_op), .int_mul(int_mul), .cmp_signed(cmp_signed), .neg_p(neg_p), .neg_c
-
-
-
-
-                .a(a[i]), .b(b[i]), .c(c[i]),
-                .result(result[i]),
-                .cmp_tru(cmp_tru[i])
+                .efp_op(zero_off[0]), .int_op(zero_off[1]), .int_sh(zero_off[7:2]), .cexp_const(zero_off[16:8]),
+                .neg_p(one_off[0]), .neg_c(one_off[1]), .cmp_signed(one_off[2]), .sh_shr(one_off[3]), .sh_var(one_off[4]),
+                .INMODE1(one_off[9:5]), .abs_int(1'b0),
+                .INMODE2(INMODE2),
+                .int_mul(int_mul),
+                .OPMODE2(OPMODE2),
+                .OPMODE3(five_off[10:4]), .ALUMODE3(five_off[3:0]),
+                .secret_code(secret_code),
+                .abs_efp(abs_efp),
+                .sat_01(sat_01),
+                .a(a[GUCH]), .b(b[GUCH]), .c(c[GUCH]),
+                .result(result[GUCH]),
+                .cmp_tru(cmp_tru[GUCH])
             );
         end
     endgenerate
