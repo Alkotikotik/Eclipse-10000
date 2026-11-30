@@ -250,16 +250,31 @@ module SAM (
         end
     end : ISSUER
 
-    logic [4:0] PACK_ISS; //shout out big Nil
-    logic [5:0] ISS_a, ISS_b, ISS_c;
+    logic [4:0]  PACK_ISS; //shout out big Nil
+    logic [5:0]  ISS_a, ISS_b, ISS_c;
+    logic [0:0]  isINIT_valid; //back to peak naming
+    logic [0:0]  ISS_slot;
+    logic [5:0]  ISS_rd;
+    logic [31:0] ISS_instr;
+    logic [11:0] ISS_msk;
     always_ff @(posedge clk) begin : ISS_CRRY
         if (issued) begin
-            PACK_ISS <= isscomb[4:0];
-            ISS_a    <= PACKs_waitra[isscomb];
-            ISS_b    <= PACKs_waitrb[isscomb];
-            ISS_c    <= PACKs_waitrc[isscomb];
+            PACK_ISS  <= isscomb[4:0];
+            ISS_a     <= PACKs_waitra[isscomb];
+            ISS_b     <= PACKs_waitrb[isscomb];
+            ISS_c     <= PACKs_waitrc[isscomb];
+
+            ISS_slot  <= free;
+            ISS_msk   <= PACKs_msks[isscomb];
+            ISS_instr <= PACKs_instrs[isscomb];
+            ISS_rd    <= PACKs_waitrd[isscomb];
         end
     end : ISS_CRRY
+
+    logic  ISS_efp;
+    assign ISS_efp = (ISS_instr[31:29] == 3'b000)
+                   | ((ISS_instr[31:29] == 3'b010) & ISS_instr[0])
+                   | ((ISS_instr[31:29] == 3'b100) & ((ISS_instr[4:2] == 3'b000) | ((ISS_instr[4:2] == 3'b100) & (ISS_instr[10:7] == 4'b0101))));
 
     logic [1:0] ISS_a_bank, ISS_b_bank, ISS_c_bank;
     logic [0:0] vanquished_a, vanquished_b, vanquished_c;
@@ -269,17 +284,20 @@ module SAM (
             ISS_b_bank <= 2'b11;
             ISS_c_bank <= 2'b11;
             ISS_hold   <= 2'd0;
+            isINIT_valid <= 1'b0;
         end else if (issued) begin
             ISS_a_bank <= PACKs_waitra[isscomb][5:4];
             ISS_b_bank <= PACKs_waitrb[isscomb][5:4];
             ISS_c_bank <= PACKs_waitrc[isscomb][5:4];
-            ISS_hold   <= PACKs_conf[isscomb];
+            ISS_hold   <= PACKs_conf  [isscomb];
+            isINIT_valid <= 1'b1;
         end else begin
             //I might be a little crazy, SAM can't issue on a stall cycle
             ISS_a_bank <= 2'b11;
             ISS_b_bank <= vanquished_b ? 2'b11 : ISS_b_bank;
             ISS_c_bank <= vanquished_c ? 2'b11 : ISS_c_bank;
             ISS_hold   <= |ISS_hold ? ISS_hold - 2'b1 : 2'b0;
+            isINIT_valid <= isINIT_valid & |ISS_hold;
         end
 
     end : VANQ_ST
@@ -323,8 +341,17 @@ module SAM (
         end
     end : VANQ
 
-    logic [0:0] INIT_vanq_a, INIT_vanq_b, INIT_vanq_c;
-    logic [5:0] INIT_a, INIT_b, INIT_c;
+    logic [0:0]  INIT_vanq_a, INIT_vanq_b, INIT_vanq_c;
+    logic [5:0]  INIT_a, INIT_b, INIT_c;
+    //So GUCH_ID and PACK_ID registers, they indicate which PACK or register
+    //is it. GUCH_ID is just loop's i and PACK_ID is isscomb.
+    logic [0:0]  INIT_isGUCH_IDa, INIT_isGUCH_IDb, INIT_isGUCH_IDc;
+    logic [0:0]  INIT_isPACK_IDa, INIT_isPACK_IDb, INIT_isPACK_IDc;
+    logic [0:0]  INIT_efp, INIT_fire, INIT_slot;
+    logic [4:0]  INIT_pack;
+    logic [5:0]  INIT_rd;
+    logic [31:0] INIT_instr;
+    logic [11:0] INIT_msk;
     always_ff @(posedge clk) begin
         INIT_vanq_a <= vanquished_a;
         INIT_vanq_b <= vanquished_b;
@@ -333,6 +360,21 @@ module SAM (
         INIT_a <= ISS_a;
         INIT_b <= ISS_b;
         INIT_c <= ISS_c;
+
+        INIT_isGUCH_IDa <= (ISS_a == 6'd61) & ~ISS_efp;
+        INIT_isGUCH_IDb <= (ISS_b == 6'd61) & ~ISS_efp;
+        INIT_isGUCH_IDc <= (ISS_c == 6'd61) & ~ISS_efp;
+        INIT_isPACK_IDa <= (ISS_a == 6'd62) & ~ISS_efp;
+        INIT_isPACK_IDb <= (ISS_b == 6'd62) & ~ISS_efp;
+        INIT_isPACK_IDc <= (ISS_c == 6'd62) & ~ISS_efp;
+
+        INIT_efp   <= ISS_efp;
+        INIT_fire  <= isINIT_valid & ~|ISS_hold; //can PACK fire, or is stall of some kind
+        INIT_pack  <= PACK_ISS;
+        INIT_instr <= ISS_instr;
+        INIT_msk   <= ISS_msk;
+        INIT_rd    <= ISS_rd;
+        INIT_slot  <= ISS_slot;
     end
 
     //=> CONST (Constant) <=//
@@ -381,55 +423,86 @@ module SAM (
         UNIF[31] = 32'h0000_0000; //63 efp 0 / discard
     end
 
+    //Plain OR just works here since one side is always zero, its p nice.
     logic [31:0] const_a, const_b, const_c;
     always_ff @(posedge clk) begin
-        const_a <= UNIF[{efp, INIT_a[3:0]}];
-        const_b <= UNIF[{efp, INIT_b[3:0]}];
-        const_c <= UNIF[{efp, INIT_c[3:0]}];
+        const_a <= UNIF[{INIT_efp, INIT_a[3:0]}] | (INIT_isPACK_IDa ? {27'h0, INIT_pack} : 32'h0);
+        const_b <= UNIF[{INIT_efp, INIT_b[3:0]}] | (INIT_isPACK_IDb ? {27'h0, INIT_pack} : 32'h0);
+        const_c <= UNIF[{INIT_efp, INIT_c[3:0]}] | (INIT_isPACK_IDc ? {27'h0, INIT_pack} : 32'h0);
     end
 
-    logic [0:0] CONST_vanq_a, CONST_vanq_b, CONST_vanq_c;
-    logic [1:0] CONST_sel_a, CONST_sel_b, CONST_sel_c;
+    (* keep = "true" *) logic [0:0] CONST_vanq_a [0:11], CONST_vanq_b [0:11], CONST_vanq_c [0:11];
+    (* keep = "true" *) logic [1:0] CONST_sel_a  [0:11], CONST_sel_b  [0:11], CONST_sel_c  [0:11];
+    logic [0:0]  isGUCH_IDa, isGUCH_IDb, isGUCH_IDc;
+    logic [0:0]  CONST_fire, CONST_slot;
+    logic [4:0]  CONST_pack;
+    logic [5:0]  CONST_rd;
+    logic [31:0] CONST_instr;
+    logic [11:0] CONST_msk;
     always_ff @(posedge clk) begin
-        CONST_vanq_a <= INIT_vanq_a;
-        CONST_vanq_b <= INIT_vanq_b;
-        CONST_vanq_c <= INIT_vanq_c;
+        for (int i = 0; i < 12; i++) begin
+            CONST_vanq_a[i] <= INIT_vanq_a;
+            CONST_vanq_b[i] <= INIT_vanq_b;
+            CONST_vanq_c[i] <= INIT_vanq_c;
 
-        CONST_sel_a <= INIT_a[5:4];
-        CONST_sel_b <= INIT_b[5:4];
-        CONST_sel_c <= INIT_c[5:4];
+            CONST_sel_a[i] <= INIT_a[5:4];
+            CONST_sel_b[i] <= INIT_b[5:4];
+            CONST_sel_c[i] <= INIT_c[5:4];
+        end
+
+        isGUCH_IDa  <= INIT_isGUCH_IDa;
+        isGUCH_IDb  <= INIT_isGUCH_IDb;
+        isGUCH_IDc  <= INIT_isGUCH_IDc;
+
+        CONST_fire  <= INIT_fire;
+        CONST_pack  <= INIT_pack;
+        CONST_instr <= INIT_instr;
+        CONST_msk   <= INIT_msk;
+        CONST_rd    <= INIT_rd;
+        CONST_slot  <= INIT_slot;
     end
 
     //=> REG (Register) <=//
     //Register this shit, for every lane mind you
     logic [31:0] a [0:11], b [0:11], c [0:11];
+    logic [0:0]  REG_fire, REG_slot;
+    logic [4:0]  REG_pack;
+    logic [5:0]  REG_rd;
+    logic [31:0] REG_instr;
+    logic [11:0] REG_msk;
     always_ff @(posedge clk) begin
         for (int i = 0; i < 12; i++) begin
-            if (CONST_vanq_a | &CONST_sel_a) begin
-                unique case (CONST_sel_a)
+            if (CONST_vanq_a[i] | &CONST_sel_a[i]) begin
+                unique case (CONST_sel_a[i])
                     2'b00: a[i] <= PACK_rdata[i][0];
                     2'b01: a[i] <= PACK_rdata[i][1];
                     2'b10: a[i] <= PACK_rdata[i][2];
-                    2'b11: a[i] <= const_a;
+                    2'b11: a[i] <= const_a | (isGUCH_IDa ? 32'(i) : 32'h0);
                 endcase
             end
-            if (CONST_vanq_b | &CONST_sel_b) begin
-                unique case (CONST_sel_b)
+            if (CONST_vanq_b[i] | &CONST_sel_b[i]) begin
+                unique case (CONST_sel_b[i])
                     2'b00: b[i] <= PACK_rdata[i][0];
                     2'b01: b[i] <= PACK_rdata[i][1];
                     2'b10: b[i] <= PACK_rdata[i][2];
-                    2'b11: b[i] <= const_b;
+                    2'b11: b[i] <= const_b | (isGUCH_IDb ? 32'(i) : 32'h0);
                 endcase
             end
-            if (CONST_vanq_c | &CONST_sel_c) begin
-                unique case (CONST_sel_c)
+            if (CONST_vanq_c[i] | &CONST_sel_c[i]) begin
+                unique case (CONST_sel_c[i])
                     2'b00: c[i] <= PACK_rdata[i][0];
                     2'b01: c[i] <= PACK_rdata[i][1];
                     2'b10: c[i] <= PACK_rdata[i][2];
-                    2'b11: c[i] <= const_c;
+                    2'b11: c[i] <= const_c | (isGUCH_IDc ? 32'(i) : 32'h0);
                 endcase
             end
         end
-    end
 
+        REG_fire  <= CONST_fire;
+        REG_pack  <= CONST_pack;
+        REG_instr <= CONST_instr;
+        REG_msk   <= CONST_msk;
+        REG_rd    <= CONST_rd;
+        REG_slot  <= CONST_slot;
+    end
 endmodule
