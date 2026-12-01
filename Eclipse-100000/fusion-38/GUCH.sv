@@ -25,7 +25,6 @@ module GUCH (
     //It least it was like that before - I realized that it can be encoded in
     //the instruction's immediate which would give a*b+(c*2^cexp_const), and
     //yeah i think it is pretty uselss, but its so cool, i have to implement it.
-    //
     input logic [8:0] cexp_const,
     input logic [6:0] OPMODE2, OPMODE3,
     input logic [4:0] INMODE1, INMODE2,
