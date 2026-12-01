@@ -12,8 +12,13 @@ module SAM (
     output logic acc_instr //accepted instr
 );
 
-    //=> ISS (Issue) <=//
-    //Decode and fetch instruction instruction, choose PACK, and then issue.
+    //=> PREISS / FILL (Pre-Issue / Fill) <=//
+    //Obviosely full issuer didn't fit into ISS, as expected.
+    //So new PREISS stage, here i find the winner and issue only next cycle.
+    //Also most of non-issue ISS code is here now.
+    //Also the FILL is here, it is a little confusing, but essentially i've
+    //got two separate pipelines runnning in here, put instrs into PACKs and
+    //issue PACKs, they are independant of each other.
 
     //Each GUCH(or XMUs) gets its own set of regs, 48 32bit regs to be precise.
     //They stored accross 3 banks of 16 registers
@@ -62,11 +67,11 @@ module SAM (
     logic [1:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
     logic [1:0][5:0] PACKs_rds [0:31];  //2 rds i've been talking about
     logic [1:0]  PACKs_blk     [0:31]; //2 per pack, whether instr was loaded or blocked
-    logic [5:0]  PACKs_waitrd [0:31]; //registers of PACK thats pending
-    logic [5:0]  PACKs_waitra [0:31];
-    logic [5:0]  PACKs_waitrb [0:31];
-    logic [5:0]  PACKs_waitrc [0:31];
-    logic [1:0]  PACKs_conf   [0:31];
+    logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
+    logic [5:0]  PACKs_waitra  [0:31];
+    logic [5:0]  PACKs_waitrb  [0:31];
+    logic [5:0]  PACKs_waitrc  [0:31];
+    logic [1:0]  PACKs_conf    [0:31];
 
     logic [31:0] needs_slot;
     logic [1:0]  ISS_hold;
@@ -154,76 +159,104 @@ module SAM (
 
     //Simple round-robin fetching for now, gotta love randomely placed operands in the ISA
     //Also this is kinda expensive, but im afraid there is no way around it.
+    //Also again FILL |=> PREISS are two separate pipeline stages that run
+    //after each other, just as regular ones are. However, FILLER can't go into ISS because
+    //ISS reads what fill wrote. I could create another stage before PREISS,
+    //but that wouldn't add latency actually, because issue
+    //path is unchanged and its what matters. And therefore it would add
+    //confusion. And whilst this scheme adds confusion too, i believe it is better
     logic  [4:0] PACK_cnt;
+    logic  [0:0] FILL_valid;
+    logic  [4:0] FILL_pack;
+    logic  [1:0][5:0] FILL_rds;
+    logic  [5:0] FILL_rd, FILL_ra, FILL_rb, FILL_rc;
     logic  [1:0] blk_comb;
     assign blk_comb[0] =(
-         (PACKs_rds [PACK_cnt][0] == instr_rd)
-        |(PACKs_rds [PACK_cnt][0] == instr_ra)
-        |(PACKs_rds [PACK_cnt][0] == instr_rb)
-        |(PACKs_rds [PACK_cnt][0] == instr_rc)
+         (FILL_rds[0] == FILL_rd)
+        |(FILL_rds[0] == FILL_ra)
+        |(FILL_rds[0] == FILL_rb)
+        |(FILL_rds[0] == FILL_rc)
     );
     assign blk_comb[1] =(
-         (PACKs_rds [PACK_cnt][1] == instr_rd)
-        |(PACKs_rds [PACK_cnt][1] == instr_ra)
-        |(PACKs_rds [PACK_cnt][1] == instr_rb)
-        |(PACKs_rds [PACK_cnt][1] == instr_rc)
+         (FILL_rds[1] == FILL_rd)
+        |(FILL_rds[1] == FILL_ra)
+        |(FILL_rds[1] == FILL_rb)
+        |(FILL_rds[1] == FILL_rc)
     );
     logic  [2:0] coll;
     assign coll = {
-        (instr_ra[5:4] == instr_rb[5:4]) & ~&instr_ra[5:4],
-        (instr_ra[5:4] == instr_rc[5:4]) & ~&instr_ra[5:4],
-        (instr_rb[5:4] == instr_rc[5:4]) & ~&instr_rb[5:4]
+        (FILL_ra[5:4] == FILL_rb[5:4]) & ~&FILL_ra[5:4],
+        (FILL_ra[5:4] == FILL_rc[5:4]) & ~&FILL_ra[5:4],
+        (FILL_rb[5:4] == FILL_rc[5:4]) & ~&FILL_rb[5:4]
     };
     logic [4:0] PACK_nxt;
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
         if (!rst_n) begin //long time no see rst...
             PACK_cnt <= 5'h0;
             acc_instr <= 1'b0;
+            FILL_valid <= 1'b0;
         end else begin
             PACK_nxt <= PACK_cnt + 5'h1;
             acc_instr <= 1'b0;
+            FILL_valid <= new_instr & (PACKs_sts[PACK_cnt] == FETCH);
+            FILL_pack <= PACK_cnt;
+            FILL_rds  <= PACKs_rds[PACK_cnt];
+            FILL_rd   <= instr_rd;
+            FILL_ra   <= instr_ra;
+            FILL_rb   <= instr_rb;
+            FILL_rc   <= instr_rc;
             if (new_instr) begin
                 //fetch next one
                 PACK_cnt <= PACK_nxt;
                 PC <= PACKs_PCs[PACK_nxt];
                 PACK_PC <= PACK_nxt;
                 if (PACKs_sts[PACK_cnt] == FETCH) begin //needs fetch state
-                    PACKs_PCs[PACK_cnt] <= PACKs_PCs[PACK_cnt] + 23'h1; //inc by 32 bits, 4byte addressible
+                    PACKs_PCs[PACK_cnt] <= PC + 23'h1; //inc by 32 bits, 4byte addressible
                     PACKs_instrs[PACK_cnt] <= MM_instr;
-                    //this is for a waiting instruction
-                    PACKs_waitrd[PACK_cnt] <= instr_rd;
-                    PACKs_waitra[PACK_cnt] <= instr_ra;
-                    PACKs_waitrb[PACK_cnt] <= instr_rb;
-                    PACKs_waitrc[PACK_cnt] <= instr_rc;
-                    PACKs_conf  [PACK_cnt] <= {&coll, |coll & ~&coll};
-                    PACKs_blk   [PACK_cnt] <= blk_comb;
-
-                    //Only slot 63 discards, ~&[5:4] trick doesn't work bc of uniforms.
-                    needs_slot[PACK_cnt] <= ~&instr_rd;
                     acc_instr <= 1'b1;
                 end
             end
         end
     end : FETCHER
 
+    always_ff @(posedge clk) begin : FILLER
+        if (FILL_valid) begin
+            //this is for a waiting instruction
+            PACKs_waitrd[FILL_pack] <= FILL_rd;
+            PACKs_waitra[FILL_pack] <= FILL_ra;
+            PACKs_waitrb[FILL_pack] <= FILL_rb;
+            PACKs_waitrc[FILL_pack] <= FILL_rc;
+            PACKs_conf  [FILL_pack] <= {&coll, |coll & ~&coll};
+            PACKs_blk   [FILL_pack] <= blk_comb;
+
+            //Only slot 63 discards, ~&[5:4] trick doesn't work bc of uniforms.
+            needs_slot[FILL_pack] <= ~&FILL_rd;
+        end
+    end : FILLER
+
     //I original had GTO planned, with with 2instruction deep buffer its
     //essentially useless, so plain oldest first is fine. The age matrix is
     //kinda cool, for each PACK store whether every other PACK is older or
     //newer using only 1 bit. Additionally second half is ~[j][i] so it
     //doesn't need full [31:0][31:0];
+    //Winner is PACK that will get issued next cycle btw.
     logic [5:0] isscomb;
     logic age_matrix [0:31][0:31];
     logic [31:0] winner; //only one bit can be true
     logic [31:0] ready_mtrx;
     logic any, issued;
+
+    logic  [31:0] PREISS_winner, iss_win;
+    assign iss_win = PREISS_winner & {32{~|ISS_hold}};
+
     always_comb begin : PICKER
         isscomb = 6'b111111; //not found
         issued  = 1'b0;
         for (int k = 0; k < 32; k++) begin //check is PACK is ready for each PACK
-            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == INSTR & (~needs_slot[k] | ~&PACKs_used[k]) & ~|ISS_hold;
+            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == INSTR & (~needs_slot[k] | ~&PACKs_used[k]) & ~PREISS_winner[k];
         end
         for (int i = 0; i < 32; i++) begin
-            any = 1'b1;
+            any = 1'b1; //for each matrix check if its free and whether its oldest for everyone else.
             if (ready_mtrx[i]) begin
                 for (int j = 0; j < 32; j++) begin
                     if (ready_mtrx[j] & (j != i)) begin
@@ -234,17 +267,24 @@ module SAM (
             winner[i] = ready_mtrx[i] & any;
         end
         for (int i = 0; i < 32; i++) begin
-            issued  = issued | winner[i];
-            isscomb = isscomb & (winner[i] ? 6'(i) : 6'h3F); //love the tricks
+            issued  = issued | iss_win[i];
+            isscomb = isscomb & (iss_win[i] ? 6'(i) : 6'h3F);
         end
     end : PICKER
 
+    always_ff @(posedge clk or negedge rst_n) begin : PREISS
+        if (!rst_n) begin
+            PREISS_winner <= 32'h0;
+        end else if (~|PREISS_winner | ~|ISS_hold) begin
+            PREISS_winner <= winner;
+        end
+    end : PREISS
+
+    //=> ISS (Issue) <=//
+    //Decode and fetch instruction instruction, choose PACK, and then issue.
+
     //if first slot is used, second one gotta be unused.
     //If first is unused, then we're good.
-    //So my previos encoding was kinda stupid, idk if i did it, i had
-    //basically 32bit signal array where only 1bit is set to one indicating
-    //the PACK the will be issued. And yeah thats just dumb, bc i need to
-    //encode and then decode it, hence i just calculate 5winner bits rn.
     logic  free;
     logic [5:0]  win_a, win_b, win_c, win_rd;
     logic [31:0] win_instr;
@@ -259,21 +299,21 @@ module SAM (
         win_instr = 32'h0;
         win_msk   = 12'h0;
         win_conf  = 2'h0;
-        for (int k = 0; k < 32; k++) begin
-            free      = free      | (PACKs_used[k][0] & winner[k]);
-            win_a     = win_a     | (PACKs_waitra[k] & {6{winner[k]}});
-            win_b     = win_b     | (PACKs_waitrb[k] & {6{winner[k]}});
-            win_c     = win_c     | (PACKs_waitrc[k] & {6{winner[k]}});
-            win_rd    = win_rd    | (PACKs_waitrd[k] & {6{winner[k]}});
-            win_instr = win_instr | (PACKs_instrs[k] & {32{winner[k]}});
-            win_msk   = win_msk   | (PACKs_msks[k]   & {12{winner[k]}});
-            win_conf  = win_conf  | (PACKs_conf[k]   & {2{winner[k]}});
+        for (int k = 0; k < 32; k++) begin //operands for each winner
+            free      = free      | (PACKs_used[k][0] & PREISS_winner[k]);
+            win_a     = win_a     | (PACKs_waitra[k] & {6{PREISS_winner[k]}});
+            win_b     = win_b     | (PACKs_waitrb[k] & {6{PREISS_winner[k]}});
+            win_c     = win_c     | (PACKs_waitrc[k] & {6{PREISS_winner[k]}});
+            win_rd    = win_rd    | (PACKs_waitrd[k] & {6{PREISS_winner[k]}});
+            win_instr = win_instr | (PACKs_instrs[k] & {32{PREISS_winner[k]}});
+            win_msk   = win_msk   | (PACKs_msks[k]   & {12{PREISS_winner[k]}});
+            win_conf  = win_conf  | (PACKs_conf[k]   & {2{PREISS_winner[k]}});
         end
     end : WIN_MUX
 
     always_ff @(posedge clk) begin : ISSUER
         for (int k = 0; k < 32; k++) begin
-            if (winner[k]) begin
+            if (iss_win[k]) begin
                 PACKs_msks[k] <= 12'hFFF; //all active for now
                 if (needs_slot[k]) begin
                     PACKs_used[k][PACKs_used[k][0]] <= needs_slot[k]; //nice comeback
@@ -292,9 +332,9 @@ module SAM (
             end
         end else begin
             for (int k = 0; k < 32; k++) begin
-                if (winner[k]) begin
+                if (iss_win[k]) begin
                     PACKs_sts[k] <= FETCH;
-                end else if (new_instr & (PACK_cnt == 5'(k)) & (PACKs_sts[k] == FETCH)) begin
+                end else if (FILL_valid & (FILL_pack == 5'(k))) begin
                     PACKs_sts[k] <= INSTR;
                 end
             end
