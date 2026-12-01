@@ -409,11 +409,11 @@ module SAM (
     initial begin
         $readmemh("transcendentals.mem", TBL);
     end
-    logic [71:0] TBL_data0, TBL_data1;
-    logic [9:0]  rom_addr0, rom_addr1;
+    logic [71:0] TBL_data [0:1];
+    logic [9:0]  rom_addr [0:1];
     always_ff @(posedge clk) begin
-        TBL_data0 <= TBL[rom_addr0];
-        TBL_data1 <= TBL[rom_addr1];
+        TBL_data[0] <= TBL[rom_addr[0]];
+        TBL_data[1] <= TBL[rom_addr[1]];
     end
 
     //=> INIT (Initiate) <=//
@@ -751,6 +751,11 @@ module SAM (
                             end
                         endcase
                     end
+                    3'b010: begin //XMUs
+                        XMU_opcode = CONST_instr[4:1]; //idk why did i expect to decode XMU_opcode per XMU variant
+                        dec_efp_op = CONST_instr[0];
+                        dec_XMU_singed = CONST_instr[5]; //rc[0] is signed
+                    end
                 endcase
             end
         endcase
@@ -790,8 +795,8 @@ module SAM (
         sat_01 = late_off[13][32];
     end : DLY
 
-    //=> ST (Showtime) <=//
-    //Showtime babyy
+    //=> SHTI (Showtime) <=//
+    //Showtime babyy, what a name though
     logic [31:0] result [0:11];
     logic [11:0] cmp_tru;
     genvar GUCH;
@@ -814,5 +819,23 @@ module SAM (
                 .cmp_tru(cmp_tru[GUCH])
             );
         end
+        for (lane = 0; lane < 6; lane++) begin //6 XMU-Ms per SAM; limited by LUTs(something exciting is coming up, so might expand to 12 soon)))
+            XMU_M XMU_M (
+                .clk(clk),
+
+            );
+        end
+        for (lane = 0; lane < 2; lane++) begin //2 XMU_Ts per SAM; limited by BRAM reads(and LUTs)
+            XMU_T XMU_T(
+                .clk(clk),
+
+                .a(a[lane]),
+                .opcode(XMU_opcode),
+
+                .rom_addr(CRRY_rom_addr[lane]),
+                .rom_data(CRRY_rom_data[lane]),
+            );
+        end
     endgenerate
+
 endmodule

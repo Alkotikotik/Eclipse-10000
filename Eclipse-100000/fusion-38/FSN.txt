@@ -88,7 +88,7 @@ XMU <<==
 [22:17] ra
 [16:11] rb
 [10:5]  rc
-[4:1]   trans_op / misc_op //XMU-op btw
+[4:1]   trans_op / misc_op //trans-op is peak btw
 [0]     efp
 ==>>
 
@@ -112,6 +112,7 @@ XMU-M (misc_op = [3:1] = XMU-M opcode):
 1011 : BITREV rd, ra
 1101 : reserved
 
+//I imagine those arrows strike from their sides
 Memory <<==
 [31:29] 011
 [28:23] rd / rs
