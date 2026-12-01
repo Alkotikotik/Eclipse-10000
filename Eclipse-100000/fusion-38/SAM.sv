@@ -155,7 +155,7 @@ module SAM (
     assign instr_rd = rd_is_rc ? MM_instr[10:5]  : rd_used ? MM_instr[28:23] : 6'd63;
     assign instr_ra = ra_used  ? MM_instr[22:17] : 6'd63;
     assign instr_rb = rb_is_rd ? MM_instr[28:23] : rb_used ? MM_instr[16:11] : 6'd63;
-    assign instr_rc = rc_is_ra ? MM_instr[22:17] : rc_used  ? MM_instr[10:5]  : 6'd63;
+    assign instr_rc = rc_is_ra ? MM_instr[22:17] : rc_used ? MM_instr[10:5]  : 6'd63;
 
     //Simple round-robin fetching for now, gotta love randomely placed operands in the ISA
     //Also this is kinda expensive, but im afraid there is no way around it.
@@ -170,6 +170,8 @@ module SAM (
     logic  [4:0] FILL_pack;
     logic  [1:0][5:0] FILL_rds;
     logic  [5:0] FILL_rd, FILL_ra, FILL_rb, FILL_rc;
+    logic  [22:0] FILL_pc;
+    logic  [31:0] FILL_instr;
     logic  [1:0] blk_comb;
     assign blk_comb[0] =(
          (FILL_rds[0] == FILL_rd)
@@ -205,14 +207,14 @@ module SAM (
             FILL_ra   <= instr_ra;
             FILL_rb   <= instr_rb;
             FILL_rc   <= instr_rc;
+            FILL_pc   <= PC + 23'h1; //inc by 32 bits, 4byte addressible
+            FILL_instr <= MM_instr;
             if (new_instr) begin
                 //fetch next one
                 PACK_cnt <= PACK_nxt;
                 PC <= PACKs_PCs[PACK_nxt];
                 PACK_PC <= PACK_nxt;
                 if (PACKs_sts[PACK_cnt] == FETCH) begin //needs fetch state
-                    PACKs_PCs[PACK_cnt] <= PC + 23'h1; //inc by 32 bits, 4byte addressible
-                    PACKs_instrs[PACK_cnt] <= MM_instr;
                     acc_instr <= 1'b1;
                 end
             end
@@ -221,6 +223,8 @@ module SAM (
 
     always_ff @(posedge clk) begin : FILLER
         if (FILL_valid) begin
+            PACKs_PCs   [FILL_pack] <= FILL_pc;
+            PACKs_instrs[FILL_pack] <= FILL_instr;
             //this is for a waiting instruction
             PACKs_waitrd[FILL_pack] <= FILL_rd;
             PACKs_waitra[FILL_pack] <= FILL_ra;
