@@ -75,6 +75,7 @@ module SAM (
 
     logic [31:0] needs_slot;
     logic [1:0]  ISS_hold;
+    logic [0:0]  ISS_free;
 
     //just a big mux on operands, every flag i could possibly need(for now)
     logic [5:0] instr_rd, instr_ra, instr_rb, instr_rc;
@@ -153,7 +154,7 @@ module SAM (
 
     //6'd63 means discard. And yeah thats pretty clean if you ask me
     assign instr_rd = rd_is_rc ? MM_instr[10:5]  : rd_used ? MM_instr[28:23] : 6'd63;
-    assign instr_ra = ra_used  ? MM_instr[22:17] : 6'd63;
+    assign instr_ra = ra_used  ? MM_instr[22:17] : 6'd63;//? MM_instr[22:17] : 6'd63;
     assign instr_rb = rb_is_rd ? MM_instr[28:23] : rb_used ? MM_instr[16:11] : 6'd63;
     assign instr_rc = rc_is_ra ? MM_instr[22:17] : rc_used ? MM_instr[10:5]  : 6'd63;
 
@@ -251,11 +252,12 @@ module SAM (
     logic any, issued;
 
     logic  [31:0] PREISS_winner, iss_win;
-    assign iss_win = PREISS_winner & {32{~|ISS_hold}};
+    logic  [0:0]  PREISS_any;
+    assign iss_win = PREISS_winner & {32{ISS_free}};
+    assign issued  = PREISS_any & ISS_free;
 
     always_comb begin : PICKER
         isscomb = 6'b111111; //not found
-        issued  = 1'b0;
         for (int k = 0; k < 32; k++) begin //check is PACK is ready for each PACK
             ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == INSTR & (~needs_slot[k] | ~&PACKs_used[k]) & ~PREISS_winner[k];
         end
@@ -271,7 +273,6 @@ module SAM (
             winner[i] = ready_mtrx[i] & any;
         end
         for (int i = 0; i < 32; i++) begin
-            issued  = issued | iss_win[i];
             isscomb = isscomb & (iss_win[i] ? 6'(i) : 6'h3F);
         end
     end : PICKER
@@ -279,8 +280,10 @@ module SAM (
     always_ff @(posedge clk or negedge rst_n) begin : PREISS
         if (!rst_n) begin
             PREISS_winner <= 32'h0;
-        end else if (~|PREISS_winner | ~|ISS_hold) begin
+            PREISS_any    <= 1'b0;
+        end else if (~PREISS_any | ISS_free) begin
             PREISS_winner <= winner;
+            PREISS_any    <= |ready_mtrx;
         end
     end : PREISS
 
@@ -379,12 +382,14 @@ module SAM (
             ISS_b_bank <= 2'b11;
             ISS_c_bank <= 2'b11;
             ISS_hold   <= 2'd0;
+            ISS_free   <= 1'b1;
             isINIT_valid <= 1'b0;
         end else if (issued) begin
             ISS_a_bank <= win_a[5:4];
             ISS_b_bank <= win_b[5:4];
             ISS_c_bank <= win_c[5:4];
             ISS_hold   <= win_conf;
+            ISS_free   <= ~|win_conf;
             isINIT_valid <= 1'b1;
         end else begin
             //I might be a little crazy, SAM can't issue on a stall cycle
@@ -392,6 +397,7 @@ module SAM (
             ISS_b_bank <= vanquished_b ? 2'b11 : ISS_b_bank;
             ISS_c_bank <= vanquished_c ? 2'b11 : ISS_c_bank;
             ISS_hold   <= |ISS_hold ? ISS_hold - 2'b1 : 2'b0;
+            ISS_free   <= ~ISS_hold[1];
             isINIT_valid <= isINIT_valid & |ISS_hold;
         end
 
