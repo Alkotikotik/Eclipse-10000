@@ -54,7 +54,7 @@ module SAM (
     //whatever its called. I solve it by having a buffer of two rd registers
     //that are in the pipeline and if PACK wants to issue an instruction it
     //has to make sure they don't collide. 5 bits to address a PACK btw
-    //My encoding is (85 total bits):
+    //My encoding is (85 total bits): (much more now)
     logic [31:0] PACKs_instrs  [0:31];
     logic [22:0] PACKs_PCs     [0:31];
     logic [11:0] PACKs_msks    [0:31];     //valid/invalid mask for each GUCH for divergence
@@ -188,6 +188,7 @@ module SAM (
                 PC <= PACKs_PCs[PACK_nxt];
                 PACK_PC <= PACK_nxt;
                 if (PACKs_sts[PACK_cnt] == FETCH) begin //needs fetch state
+                    PACKs_PCs[PACK_cnt] <= PACKs_PCs[PACK_cnt] + 23'h1; //inc by 32 bits, 4byte addressible
                     PACKs_instrs[PACK_cnt] <= MM_instr;
                     //this is for a waiting instruction
                     PACKs_waitrd[PACK_cnt] <= instr_rd;
@@ -233,29 +234,72 @@ module SAM (
             winner[i] = ready_mtrx[i] & any;
         end
         for (int i = 0; i < 32; i++) begin
-            if (winner[i]) begin
-                issued = 1'b1;
-                isscomb = 6'(i); //love the tricks
-            end
+            issued  = issued | winner[i];
+            isscomb = isscomb & (winner[i] ? 6'(i) : 6'h3F); //love the tricks
         end
     end : PICKER
 
     //if first slot is used, second one gotta be unused.
     //If first is unused, then we're good.
+    //So my previos encoding was kinda stupid, idk if i did it, i had
+    //basically 32bit signal array where only 1bit is set to one indicating
+    //the PACK the will be issued. And yeah thats just dumb, bc i need to
+    //encode and then decode it, hence i just calculate 5winner bits rn.
     logic  free;
-    assign free = PACKs_used[isscomb[4:0]][0];
+    logic [5:0]  win_a, win_b, win_c, win_rd;
+    logic [31:0] win_instr;
+    logic [11:0] win_msk;
+    logic [1:0]  win_conf;
+    always_comb begin : WIN_MUX
+        free      = 1'b0;
+        win_a     = 6'h0;
+        win_b     = 6'h0;
+        win_c     = 6'h0;
+        win_rd    = 6'h0;
+        win_instr = 32'h0;
+        win_msk   = 12'h0;
+        win_conf  = 2'h0;
+        for (int k = 0; k < 32; k++) begin
+            free      = free      | (PACKs_used[k][0] & winner[k]);
+            win_a     = win_a     | (PACKs_waitra[k] & {6{winner[k]}});
+            win_b     = win_b     | (PACKs_waitrb[k] & {6{winner[k]}});
+            win_c     = win_c     | (PACKs_waitrc[k] & {6{winner[k]}});
+            win_rd    = win_rd    | (PACKs_waitrd[k] & {6{winner[k]}});
+            win_instr = win_instr | (PACKs_instrs[k] & {32{winner[k]}});
+            win_msk   = win_msk   | (PACKs_msks[k]   & {12{winner[k]}});
+            win_conf  = win_conf  | (PACKs_conf[k]   & {2{winner[k]}});
+        end
+    end : WIN_MUX
+
     always_ff @(posedge clk) begin : ISSUER
-        if (issued) begin
-            PACKs_PCs [isscomb[4:0]]       <= PACKs_PCs[isscomb[4:0]] + 23'h1; //inc by 32 bits, 4byte addressible
-            PACKs_msks[isscomb[4:0]]       <= 12'hFFF; //all active for now
-            PACKs_sts [isscomb[4:0]]       <= FETCH;
-            if (needs_slot[isscomb[4:0]]) begin
-                PACKs_used[isscomb[4:0]][free] <= needs_slot[isscomb[4:0]]; //nice comeback
-                PACKs_rds [isscomb[4:0]][free] <= PACKs_waitrd[isscomb[4:0]];
-                //if issued its good
+        for (int k = 0; k < 32; k++) begin
+            if (winner[k]) begin
+                PACKs_msks[k] <= 12'hFFF; //all active for now
+                if (needs_slot[k]) begin
+                    PACKs_used[k][PACKs_used[k][0]] <= needs_slot[k]; //nice comeback
+                    PACKs_rds [k][PACKs_used[k][0]] <= PACKs_waitrd[k];
+                    //if issued its good
+                end
             end
         end
     end : ISSUER
+
+    //simple states fsm
+    always_ff @(posedge clk or negedge rst_n) begin : PACK_STS
+        if (!rst_n) begin
+            for (int k = 0; k < 32; k++) begin
+                PACKs_sts[k] <= FREE;
+            end
+        end else begin
+            for (int k = 0; k < 32; k++) begin
+                if (winner[k]) begin
+                    PACKs_sts[k] <= FETCH;
+                end else if (new_instr & (PACK_cnt == 5'(k)) & (PACKs_sts[k] == FETCH)) begin
+                    PACKs_sts[k] <= INSTR;
+                end
+            end
+        end
+    end : PACK_STS
 
     logic [4:0]  PACK_ISS; //shout out big Nil
     logic [5:0]  ISS_a, ISS_b, ISS_c;
@@ -267,14 +311,14 @@ module SAM (
     always_ff @(posedge clk) begin : ISS_CRRY
         if (issued) begin
             PACK_ISS  <= isscomb[4:0];
-            ISS_a     <= PACKs_waitra[isscomb[4:0]];
-            ISS_b     <= PACKs_waitrb[isscomb[4:0]];
-            ISS_c     <= PACKs_waitrc[isscomb[4:0]];
+            ISS_a     <= win_a;
+            ISS_b     <= win_b;
+            ISS_c     <= win_c;
 
             ISS_slot  <= free;
-            ISS_msk   <= PACKs_msks[isscomb[4:0]];
-            ISS_instr <= PACKs_instrs[isscomb[4:0]];
-            ISS_rd    <= PACKs_waitrd[isscomb[4:0]];
+            ISS_msk   <= win_msk;
+            ISS_instr <= win_instr;
+            ISS_rd    <= win_rd;
         end
     end : ISS_CRRY
 
@@ -293,10 +337,10 @@ module SAM (
             ISS_hold   <= 2'd0;
             isINIT_valid <= 1'b0;
         end else if (issued) begin
-            ISS_a_bank <= PACKs_waitra[isscomb[4:0]][5:4];
-            ISS_b_bank <= PACKs_waitrb[isscomb[4:0]][5:4];
-            ISS_c_bank <= PACKs_waitrc[isscomb[4:0]][5:4];
-            ISS_hold   <= PACKs_conf  [isscomb[4:0]];
+            ISS_a_bank <= win_a[5:4];
+            ISS_b_bank <= win_b[5:4];
+            ISS_c_bank <= win_c[5:4];
+            ISS_hold   <= win_conf;
             isINIT_valid <= 1'b1;
         end else begin
             //I might be a little crazy, SAM can't issue on a stall cycle
