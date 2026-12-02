@@ -9,7 +9,13 @@ module SAM (
     //fixed 32bit instructions, i think its nice
     input  logic [31:0] MM_instr,
     input  logic new_instr, //set to 1 when new instruction has been loaded
-    output logic acc_instr //accepted instr
+    output logic acc_instr, //accepted instr
+
+    //MM passes data to the SAM at kernel launch of KURV and its conf, then
+    //writes to TBL. And XMU_T just reads KURV_CONF
+    input logic KURV_new,
+    input logic [31:0] KURV_data [0:1],
+    input logic [23:0] KURV_CONF
 );
 
     //=> PREISS / FILL (Pre-Issue / Fill) <=//
@@ -411,10 +417,17 @@ module SAM (
     end
     logic [71:0] TBL_data [0:1];
     logic [9:0]  rom_addr [0:1];
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk) begin : TBL_READ
         TBL_data[0] <= TBL[rom_addr[0]];
         TBL_data[1] <= TBL[rom_addr[1]];
-    end
+    end : TBL_READ
+    always_ff @(posedge clk) begin : TBL_WRITE
+        if (KURV_new) begin
+            TBL[wd_addr +  0] <= KURV_data[0];
+            TBL[wd_addr + 32] <= KURV_data[1];
+            wd_addr <= wd_addr + 32;
+        end
+    end : TBL_WRITE
 
     //=> INIT (Initiate) <=//
     //Initiate the register read
@@ -621,7 +634,7 @@ module SAM (
     logic [6:0] dec_OPMODE2, dec_OPMODE3;
     logic [3:0] dec_ALUMODE3;
     logic [1:0] dec_secret_code;
-    logic [0:0] dec_efp_op, dec_int_op, dec_int_mul, dec_cmp_signed, dec_neg_p, dec_neg_c;
+    logic [0:0] dec_efp_op, dec_int_op, dec_int_mul, dec_signed, dec_neg_p, dec_neg_c;
     logic [0:0] dec_sh_shr, dec_sh_var, dec_abs_efp, dec_sat_01;
     //Alright so this little guy was a DECODER_JR previosely, but now im
     //realizing that its a DECODER_MJ. Just feels better to decode in
@@ -632,7 +645,7 @@ module SAM (
         dec_efp_op      = 1'b0;
         dec_int_op      = 1'b1;
         dec_int_mul     = 1'b0;
-        dec_cmp_signed  = 1'b0;
+        dec_signed  = 1'b0;
         dec_neg_p       = 1'b0;
         dec_neg_c       = 1'b0;
         dec_sh_shr      = 1'b0;
@@ -661,7 +674,7 @@ module SAM (
                 dec_cexp    = 9'd52 - {4'b0, CONST_instr[28:24]};
                 dec_OPMODE2 = 7'b1010101;
                 dec_OPMODE3 = 7'b0010101;
-                {dec_cmp_signed, dec_neg_c, dec_neg_p} = CONST_instr[4:2];
+                {dec_signed, dec_neg_c, dec_neg_p} = CONST_instr[4:2];
             end
             3'b100: begin //GUCH
                 unique case (CONST_instr[4:2])
@@ -680,7 +693,7 @@ module SAM (
                         dec_cexp    = 9'd52;
                         dec_OPMODE2 = 7'b1010101;
                         dec_OPMODE3 = 7'b0010101;
-                        {dec_cmp_signed, dec_neg_p, dec_neg_c} = {CONST_instr[1], ~CONST_instr[1], CONST_instr[0]};
+                        {dec_signed, dec_neg_p, dec_neg_c} = {CONST_instr[1], ~CONST_instr[1], CONST_instr[0]};
                     end
                     3'b010: begin //LOMUL
                         dec_int_mul = 1'b1;
@@ -746,15 +759,12 @@ module SAM (
                             6'b100???: begin //ICMP
                                 dec_int_sh   = 6'd24;
                                 dec_ALUMODE3 = 4'b0011;
-                                dec_cmp_signed  = CONST_instr[7];
+                                dec_signed  = CONST_instr[7];
                                 dec_secret_code = CONST_instr[6:5];
                             end
                         endcase
                     end
-                    3'b010: begin //XMUs
-                        XMU_opcode = CONST_instr[4:1]; //idk why did i expect to decode XMU_opcode per XMU variant
-                        dec_efp_op = CONST_instr[0];
-                        dec_XMU_singed = CONST_instr[5]; //rc[0] is signed
+                    3'b010: begin
                     end
                 endcase
             end
@@ -776,7 +786,17 @@ module SAM (
     always_ff @(posedge clk) begin : DECODER_JR
         zero_off    <= {dec_cexp, dec_int_sh, dec_int_op, dec_efp_op};
         late_off[0] <= {dec_sat_01, dec_abs_efp, dec_secret_code, dec_OPMODE3, dec_ALUMODE3, dec_OPMODE2, dec_int_mul,
-                        dec_inmode, dec_sh_var, dec_sh_shr, dec_cmp_signed, dec_neg_c, dec_neg_p};
+                        dec_inmode, dec_sh_var, dec_sh_shr, dec_signed, dec_neg_c, dec_neg_p};
+
+        //Moved XMU decoding to here, bc no point in decoding it along with GUCH ops
+        XMU_opcode <= CONST_instr[4:1]; //idk why did i expect to decode XMU_opcode per XMU variant
+        XMU_efp <= CONST_instr[0];
+        XMU_signed <= CONST_instr[5]; //rc[0] is signed
+        //21 for COS/SIN, 23 for EXP2, ATAN and FRACT, conf for KURV, rest
+        //doesn't case, which allows for this neat ternary, atp its not
+        //ternary, like i abused ternary so much in my life. Also SIN/COS
+        //share last 3bits which is nice.
+        XMU_sh_base <= (CONST_instr[3:1] == 3'b100) ? 6'd21 : (CONST_instr[3:1] == 4'b111) ? KURV_CONF[23:15] : 8'd23;
         //So this is a really cool thing, this is basically a 13 DLY stages.
         //Just read it, no need for words.
         for (int k = 1; k < 14; k++) begin
@@ -805,7 +825,7 @@ module SAM (
             GUCH GUCH (
                 .clk(clk),
                 .efp_op(zero_off[0]), .int_op(zero_off[1]), .int_sh(zero_off[7:2]), .cexp_const(zero_off[16:8]),
-                .neg_p(one_off[0]), .neg_c(one_off[1]), .cmp_signed(one_off[2]), .sh_shr(one_off[3]), .sh_var(one_off[4]),
+                .neg_p(one_off[0]), .neg_c(one_off[1]), .dec_signed(one_off[2]), .sh_shr(one_off[3]), .sh_var(one_off[4]),
                 .INMODE1(one_off[9:5]), .abs_int(1'b0),
                 .INMODE2(INMODE2),
                 .int_mul(int_mul),
@@ -832,6 +852,12 @@ module SAM (
 
                 .a(a[lane]),
                 .opcode(XMU_opcode),
+                .sh_base(XMU_sh_base),
+                .kurv_thr(KURV_CONF[14:9]),
+                .kurv_signed(KURV_CONF[8]),
+                .kurv_oexp(KURV_CONF[7:0]),
+
+                .arctan_loop(its gonna be interesting)
 
                 .rom_addr(CRRY_rom_addr[lane]),
                 .rom_data(CRRY_rom_data[lane]),

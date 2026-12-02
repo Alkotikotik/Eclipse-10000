@@ -123,6 +123,8 @@ Memory <<==
 
 000 : LOAD  rd, [ra + imm14]
 001 : STORE rs, [ra + imm14]
+//reads 1156 bytes(1.12890625 KiB) starting at ra + imm14, loads first 1152 into ROM, then loads KURVCONF of next conseq bytes
+010 : KURVINIT  [ra + imm14]
 010 - 111 : reserved
 
 GUCH <<==
