@@ -14,7 +14,7 @@ module SAM (
     //MM passes data to the SAM at kernel launch of KURV and its conf, then
     //writes to TBL. And XMU_T just reads KURV_CONF
     input logic KURV_new,
-    input logic [31:0] KURV_data [0:1],
+    input logic [71:0] KURV_data [0:1],
     input logic [23:0] KURV_CONF
 );
 
@@ -127,7 +127,9 @@ module SAM (
                 IFMA_instr = 1'b1;
             end
             3'b010: begin //XMU
-                {rd_used, ra_used} = 2'b11;
+                rd_used   = 1'b1;
+                rc_is_ra  = MM_instr[4:1] == 4'b1001;
+                ra_used   = ~rc_is_ra;
                 rb_used   = (MM_instr[4:1] == 4'b1000) | (MM_instr[4:1] == 4'b1001) | (MM_instr[4:1] == 4'b1111);
                 rc_used   = MM_instr[4:1] == 4'b1111;
                 XMU_instr = 1'b1;
@@ -415,19 +417,32 @@ module SAM (
     initial begin
         $readmemh("transcendentals.mem", TBL);
     end
+    logic [71:0] TBL_regs [0:1];
     logic [71:0] TBL_data [0:1];
     logic [9:0]  rom_addr [0:1];
+    logic [9:0]  TBL_addr [0:1];
+    logic [5:0]  wd_addr;
+    assign TBL_addr[0] = KURV_new ? {3'b111, wd_addr, 1'b0} : rom_addr[0];
+    assign TBL_addr[1] = KURV_new ? {3'b111, wd_addr, 1'b1} : rom_addr[1];
     always_ff @(posedge clk) begin : TBL_READ
-        TBL_data[0] <= TBL[rom_addr[0]];
-        TBL_data[1] <= TBL[rom_addr[1]];
+        TBL_regs[0] <= TBL[TBL_addr[0]];
+        TBL_regs[1] <= TBL[TBL_addr[1]];
+        TBL_data[0] <= TBL_regs[0];
+        TBL_data[1] <= TBL_regs[1];
     end : TBL_READ
     always_ff @(posedge clk) begin : TBL_WRITE
         if (KURV_new) begin
-            TBL[wd_addr +  0] <= KURV_data[0];
-            TBL[wd_addr + 32] <= KURV_data[1];
-            wd_addr <= wd_addr + 32;
+            TBL[TBL_addr[0]] <= KURV_data[0];
+            TBL[TBL_addr[1]] <= KURV_data[1];
         end
     end : TBL_WRITE
+    always_ff @(posedge clk or negedge rst_n) begin : KURV_CNT
+        if (!rst_n) begin
+            wd_addr <= 6'd0;
+        end else if (KURV_new) begin
+            wd_addr <= wd_addr + 6'd1;
+        end
+    end : KURV_CNT
 
     //=> INIT (Initiate) <=//
     //Initiate the register read
@@ -791,12 +806,12 @@ module SAM (
         //Moved XMU decoding to here, bc no point in decoding it along with GUCH ops
         XMU_opcode <= CONST_instr[4:1]; //idk why did i expect to decode XMU_opcode per XMU variant
         XMU_efp <= CONST_instr[0];
-        XMU_signed <= CONST_instr[5]; //rc[0] is signed
+        XMU_signed <= CONST_instr[5] | &CONST_instr[4:1]; //rc[0] is signed
         //21 for COS/SIN, 23 for EXP2, ATAN and FRACT, conf for KURV, rest
         //doesn't case, which allows for this neat ternary, atp its not
         //ternary, like i abused ternary so much in my life. Also SIN/COS
         //share last 3bits which is nice.
-        XMU_sh_base <= (CONST_instr[3:1] == 3'b100) ? 6'd21 : (CONST_instr[3:1] == 4'b111) ? KURV_CONF[23:15] : 8'd23;
+        XMU_sh_base <= (CONST_instr[3:1] == 3'b100) ? 6'd21 : (CONST_instr[3:1] == 4'b111) ? KURV_CONF[23:16] : 8'd23;
         //So this is a really cool thing, this is basically a 13 DLY stages.
         //Just read it, no need for words.
         for (int k = 1; k < 14; k++) begin
@@ -843,7 +858,10 @@ module SAM (
             XMU_M XMU_M (
                 .clk(clk),
 
+                .efp_op(XMU_efp), .signed_op(XMU_signed),
+                .opcode(XMU_opcode[2:0]),
                 .a(a[lane]), .b(b[lane]), .c(c[lane]),
+
             );
         end
         for (lane = 0; lane < 2; lane++) begin //2 XMU_Ts per SAM; limited by BRAM reads(and LUTs)
@@ -853,7 +871,7 @@ module SAM (
                 .a(a[lane]),
                 .opcode(XMU_opcode),
                 .sh_base(XMU_sh_base),
-                .kurv_thr(KURV_CONF[14:9]),
+                .kurv_thr(KURV_CONF[15:9]),
                 .kurv_signed(KURV_CONF[8]),
                 .kurv_oexp(KURV_CONF[7:0]),
 
@@ -864,5 +882,4 @@ module SAM (
             );
         end
     endgenerate
-
 endmodule
