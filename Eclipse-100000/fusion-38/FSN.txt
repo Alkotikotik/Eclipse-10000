@@ -11,7 +11,7 @@ Every instruction is 32 bits. [31:29] is the instruction group, for encoding pri
 100 : GUCH (everything that isn't FMA or IFMA)
 101 : reserved (branches / masks)
 110 : reserved (PACK control)
-111 : reserved (uniforms / XMU-T slot config / future units)
+111 : reserved (uniforms / XMU-T KURV config / future units)
 
 //Registers
 Register fields are 6 bits. rw0 - rw47 are actual registers, codes 48 - 63 are constants.
@@ -101,7 +101,7 @@ XMU-T (trans_op = XMU-T opcode, only rd and ra are used):
 1100 : COS   rd, ra    //input in turns
 0101 : ATAN  rd, ra    //output in turns, |ra| >= 1 takes 2 passes
 0110 : SQRT  rd, ra
-0111 : SLOT  rd, ra    //programmable function, config is static (group 111)
+0111 : KURV  rd, ra    //programmable function, config is static (group 111)
 1110 : FRACT rd, ra
 
 XMU-M (misc_op = [3:1] = XMU-M opcode):

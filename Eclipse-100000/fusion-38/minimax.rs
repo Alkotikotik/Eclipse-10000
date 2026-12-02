@@ -144,7 +144,7 @@ fn write() {
     for i in 0..1024 {
         let b = i / 64;
         //so I shrunk rsqrt to 64segements for hi and lo to free up 128 segments for an idea i had
-        //for while: runtime-programmable SFU slot i think its p cool.
+        //for while: runtime-programmable SFU KURV i think its p cool.
         if b >= 14 {
             mem += "000000000000000000\n";
             continue;

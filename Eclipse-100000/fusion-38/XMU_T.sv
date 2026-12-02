@@ -3,7 +3,7 @@ module XMU_T(
     //I was about to start with SAM, but realized that I want XMU first
     //XMU-T computes Transcendentals functions for pariticular input x, precisely:
     //rsqrt(x), rcp(x), log2(x), exp2(x), sqrt(x), arctan(x) plus sin(x), cos(x) taken in turns(360 degrees = 1turn)
-    //and additionally fract(x). XMU-T's ROM has a free runtime programmable 128segment slot
+    //and additionally fract(x). XMU-T's ROM has a free runtime programmable 128segment KURV (Kernel User's ROM eValuation)
     //Where user can write any possible function of x and use it as any other built-in function.
     //XMU-T utilizes 598LUTs, 818FFs and 3 DSPs as well as meets 300MHz criteria at total of 17pipeline stages.
     input logic clk,
@@ -11,9 +11,9 @@ module XMU_T(
     input logic [31:0] a, //yup just a
     input logic [3:0]  opcode,
     input logic [7:0]  sh_base,
-    input logic [6:0]  slot_thr,
-    input logic        slot_signed,
-    input logic [7:0]  slot_oexp,
+    input logic [6:0]  kurv_thr,
+    input logic        kurv_signed,
+    input logic [7:0]  kurv_oexp,
     //arctan takes 2 passes to compute in case |x| >= 1.0
     //bc i need to rcp x to compute arctan. This indicates this is second pass
     //of arctan
@@ -37,7 +37,7 @@ module XMU_T(
     //1100 : cos (100)
     //0101 : atan(101)
     //0110 : sqrt(110)
-    //0111 : slot(111)
+    //0111 : KURV(111)
     //1110 : fract
 
     //=> DECO (Decode) <=//
@@ -46,8 +46,8 @@ module XMU_T(
     logic  [6:0] sexp; //signed exp
     assign sexp = {~a[30], a[29:24]};
 
-    logic  slot_op, arctan_op, direct_op, rsq_sqrt_op;
-    assign slot_op   = opcode == 4'b0111;
+    logic  kurv_op, arctan_op, direct_op, rsq_sqrt_op;
+    assign kurv_op   = opcode == 4'b0111;
     assign arctan_op = opcode == 4'b0101;
     assign rsq_sqrt_op = opcode == 4'b0000 | opcode == 4'b0110;
     //direct op doesn't need a shifter, refer to optbl
@@ -62,8 +62,8 @@ module XMU_T(
     assign sh_diff = {1'b0, sh_base} - {{2{sexp[6]}}, sexp};
 
     //almost forgot about $signed
-    logic  slot_over;
-    assign slot_over = $signed(sexp) >= $signed(slot_thr);
+    logic  kurv_over;
+    assign kurv_over = $signed(sexp) >= $signed(kurv_thr);
 
     logic [6:0] DECO_sexp;
     (* extract_reset = "no" *) logic [5:0] sh_amt;
@@ -88,15 +88,15 @@ module XMU_T(
         //various flags for later
         zero      <= ~arctan_loop & ~|a[30:24];
         neg       <= arctan_loop ? COMB_sgn : a[31];
-        negt      <= ~arctan_loop & a[31] & (opcode == 4'b0011 | opcode == 4'b0100 | opcode == 4'b1100 | opcode == 4'b1110 | (slot_op & slot_signed));
+        negt      <= ~arctan_loop & a[31] & (opcode == 4'b0011 | opcode == 4'b0100 | opcode == 4'b1100 | opcode == 4'b1110 | (kurv_op & kurv_signed));
         arctan1   <= arctan_loop ? COMB_spec == 2'b11 : a[30:0] == 31'h40000000;
         arctan_p2 <= arctan_loop;
 
         //still remember something from logisim cpu or ig i had it at the first sv cpu
         //where branching was still done in two instructions, it was a long time ago
         exp_V    <= ~arctan_loop & a[30:24] >= 7'd70;
-        clamp_hi <= ~arctan_loop & slot_op & ~a[31] & slot_over;
-        clamp_lo <= ~arctan_loop & slot_op & a[31] & (slot_over | ~slot_signed);
+        clamp_hi <= ~arctan_loop & kurv_op & ~a[31] & kurv_over;
+        clamp_lo <= ~arctan_loop & kurv_op & a[31] & (kurv_over | ~kurv_signed);
 
         //nice encoding scheme, man do I love encoding stuff
         //arctan needs rcp first if a is more than 1 and then arctan
@@ -179,9 +179,9 @@ module XMU_T(
                 sgn  = 1'b0;
                 oexp_sub = 1'b0;
             end
-            //slot: offset from config
+            //KURV: offset from config
             4'b0111: begin
-                oexp = slot_oexp;
+                oexp = kurv_oexp;
                 spec = 2'b00;
                 sgn  = 1'b0;
                 oexp_sub = 1'b0;
@@ -261,13 +261,13 @@ module XMU_T(
     //So sin is only in the domain of 0 -> 1/4 because its enough.
     //Imagine unit circle, its just well a circle so 1/4 is enough to repsent
     //a whole circle, you just need to mirror and or flip quarter
-    logic  mirror, slot_flip;
+    logic  mirror, kurv_flip;
     assign mirror    = STCY_flags[6] & STCY_canddr[27];
-    assign slot_flip = STCY_prefix == 3'b111 & slot_signed;
+    assign kurv_flip = STCY_prefix == 3'b111 & kurv_signed;
 
     //either max or zero or address that we calculated
     logic  [24:0] seg_pos;
-    assign seg_pos = STCY_flags[8] ? 25'h1FFFFFF : STCY_flags[7] ? 25'h0 : STCY_canddr[26:2] ^ {mirror ^ slot_flip, {24{mirror}}};
+    assign seg_pos = STCY_flags[8] ? 25'h1FFFFFF : STCY_flags[7] ? 25'h0 : STCY_canddr[26:2] ^ {mirror ^ kurv_flip, {24{mirror}}};
 
     logic [24:0] ADDR_seg_pos;
     logic [26:0] ADDR_fract;
@@ -289,7 +289,7 @@ module XMU_T(
         ADDR_flags <= {STCY_flags[4:1], STCY_flags[6] ? STCY_canddr[28] : STCY_flags[0]};
         //Since signs are omitted on the actual ROM i have to figure them out
         //from here. They are just signs of derivatives of function which ofc
-        //is constant. Its last two bits (stolen from d0 and d1) for slot btw.
+        //is constant. Its last two bits (stolen from d0 and d1) for KURV btw.
         ADDR_dsign <= {STCY_prefix[2:1] == 2'b00,
                       STCY_prefix == 3'b010 | (STCY_prefix[2] & ~&STCY_prefix[1:0]),
                       STCY_prefix == 3'b000, STCY_prefix == 3'b111};

@@ -60,9 +60,9 @@ XMU-T
 
 //Offsets
 offset
-0  : a, opcode, sh_base, slot_thr, slot_signed, arctan_loop
-1  : slot_oexp
-4  : slot_signed (read again, keep it static)
+0  : a, opcode, sh_base, kurv_thr, kurv_signed, arctan_loop
+1  : kurv_oexp
+4  : kurv_signed (read again, keep it static)
 5  : rom_addr comes out
 7  : rom_data goes in (TBL read latency 2)
 17 : result comes out
@@ -76,7 +76,7 @@ offset
 1100 cos     sh_base 21, input in turns
 0101 atan    sh_base 23, output in turns
 0110 sqrt    direct, sh_base ignored
-0111 slot    sh_base slot_base, slot_thr = slot_domain - slot_signed, slot_oexp
+0111 kurv    sh_base kurv_base, kurv_thr = kurv_domain - kurv_signed, kurv_oexp
 1110 fract   sh_base 23
 
 //Arctan |x| >= 1 (a[30] = 1)

@@ -796,7 +796,7 @@ module SAM (
     end : DLY
 
     //=> SHTI (Showtime) <=//
-    //Showtime babyy, what a name though
+    //Showtime babyy, what a name tho
     logic [31:0] result [0:11];
     logic [11:0] cmp_tru;
     genvar GUCH;
@@ -819,10 +819,11 @@ module SAM (
                 .cmp_tru(cmp_tru[GUCH])
             );
         end
-        for (lane = 0; lane < 6; lane++) begin //6 XMU-Ms per SAM; limited by LUTs(something exciting is coming up, so might expand to 12 soon)))
+        for (lane = 0; lane < 12; lane++) begin //6 XMU-Ms per SAM; limited by LUTs(something exciting is coming up, so might expand to 12 soon))) alr i did expand it to twelve, also this comment is getting unreseanably long, which is a bad thing, or a good thing i don't know, but it certainly feels great to type it
             XMU_M XMU_M (
                 .clk(clk),
 
+                .a(a[lane]), .b(b[lane]), .c(c[lane]),
             );
         end
         for (lane = 0; lane < 2; lane++) begin //2 XMU_Ts per SAM; limited by BRAM reads(and LUTs)
