@@ -80,6 +80,7 @@ module SAM (
     logic [1:0]  PACKs_conf    [0:31];
 
     logic [31:0] needs_slot;
+    logic [31:0] PACKs_isXMUT, PACKs_isATAN;
     logic [1:0]  ISS_hold;
     logic [0:0]  ISS_free;
 
@@ -244,6 +245,8 @@ module SAM (
 
             //Only slot 63 discards, ~&[5:4] trick doesn't work bc of uniforms.
             needs_slot[FILL_pack] <= ~&FILL_rd;
+            PACKs_isXMUT[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (~FILL_instr[4] | (FILL_instr[3] & ~FILL_instr[1]));
+            PACKs_isATAN[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (FILL_instr[4:1] == 4'b0101);
         end
     end : FILLER
 
@@ -261,13 +264,15 @@ module SAM (
 
     logic  [31:0] PREISS_winner, iss_win;
     logic  [0:0]  PREISS_any;
+    logic  [0:0]  XMUT_ph, XMUT_open, ATAN_open;
+    logic  [17:0] XMUT_rsv;
     assign iss_win = PREISS_winner & {32{ISS_free}};
     assign issued  = PREISS_any & ISS_free;
 
     always_comb begin : PICKER
         isscomb = 6'b111111; //not found
         for (int k = 0; k < 32; k++) begin //check is PACK is ready for each PACK
-            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == INSTR & (~needs_slot[k] | ~&PACKs_used[k]) & ~PREISS_winner[k];
+            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == INSTR & (~needs_slot[k] | ~&PACKs_used[k]) & ~PREISS_winner[k] & (~PACKs_isXMUT[k] | (PACKs_isATAN[k] ? ATAN_open : XMUT_open));
         end
         for (int i = 0; i < 32; i++) begin
             any = 1'b1; //for each matrix check if its free and whether its oldest for everyone else.
@@ -292,6 +297,9 @@ module SAM (
         end else if (~PREISS_any | ISS_free) begin
             PREISS_winner <= winner;
             PREISS_any    <= |ready_mtrx;
+        end else begin
+            PREISS_winner <= PREISS_winner & ~PACKs_isXMUT;
+            PREISS_any    <= |(PREISS_winner & ~PACKs_isXMUT);
         end
     end : PREISS
 
@@ -305,6 +313,7 @@ module SAM (
     logic [31:0] win_instr;
     logic [11:0] win_msk;
     logic [1:0]  win_conf;
+    logic [0:0]  win_XMUT, win_ATAN;
     always_comb begin : WIN_MUX
         free      = 1'b0;
         win_a     = 6'h0;
@@ -314,6 +323,8 @@ module SAM (
         win_instr = 32'h0;
         win_msk   = 12'h0;
         win_conf  = 2'h0;
+        win_XMUT  = 1'b0;
+        win_ATAN  = 1'b0;
         for (int k = 0; k < 32; k++) begin //operands for each winner
             free      = free      | (PACKs_used[k][0] & PREISS_winner[k]);
             win_a     = win_a     | (PACKs_waitra[k] & {6{PREISS_winner[k]}});
@@ -323,8 +334,27 @@ module SAM (
             win_instr = win_instr | (PACKs_instrs[k] & {32{PREISS_winner[k]}});
             win_msk   = win_msk   | (PACKs_msks[k]   & {12{PREISS_winner[k]}});
             win_conf  = win_conf  | (PACKs_conf[k]   & {2{PREISS_winner[k]}});
+            win_XMUT  = win_XMUT  | (PACKs_isXMUT[k] & PREISS_winner[k]);
+            win_ATAN  = win_ATAN  | (PACKs_isATAN[k] & PREISS_winner[k]);
         end
     end : WIN_MUX
+
+    logic  XMUT_iss, ATAN_iss;
+    assign XMUT_iss = issued & win_XMUT;
+    assign ATAN_iss = issued & win_ATAN;
+    always_ff @(posedge clk or negedge rst_n) begin : XMUT_RSV
+        if (!rst_n) begin
+            XMUT_rsv  <= 18'h0;
+            XMUT_ph   <= 1'b0;
+            XMUT_open <= 1'b0;
+            ATAN_open <= 1'b0;
+        end else begin
+            XMUT_rsv  <= {1'b0, XMUT_rsv[17:1]} | ({18{XMUT_iss}} & 18'h0001F) | ({18{ATAN_iss}} & 18'h3F000);
+            XMUT_ph   <= ~XMUT_ph;
+            XMUT_open <= XMUT_ph & ~XMUT_iss & ~|XMUT_rsv[7:2];
+            ATAN_open <= XMUT_ph & ~XMUT_iss & ~|XMUT_rsv[7:2] & ~|XMUT_rsv[17:15];
+        end
+    end : XMUT_RSV
 
     always_ff @(posedge clk) begin : ISSUER
         for (int k = 0; k < 32; k++) begin
@@ -798,6 +828,9 @@ module SAM (
     logic [0:0]  abs_efp;
     logic [0:0]  sat_01;
     logic [32:0] late_off [0:13];
+    logic [3:0] XMU_opcode;
+    logic [7:0] XMU_sh_base;
+    logic [0:0] XMU_efp, XMU_signed;
     always_ff @(posedge clk) begin : DECODER_JR
         zero_off    <= {dec_cexp, dec_int_sh, dec_int_op, dec_efp_op};
         late_off[0] <= {dec_sat_01, dec_abs_efp, dec_secret_code, dec_OPMODE3, dec_ALUMODE3, dec_OPMODE2, dec_int_mul,
@@ -829,6 +862,117 @@ module SAM (
         abs_efp = late_off[12][31];
         sat_01 = late_off[13][32];
     end : DLY
+
+    //So since there are only 2 XMU-Ts and 12 operands i gotta resolve this
+    //somehow. My solution is cyclic delayed register shift, essentially it
+    //happens in 6cycles and in each cycle 2operands are loaded into XMU-T's
+    //pipeline by well cycling through operands. So this isn't too bad,
+    //however there is an atan that takes two iterations, first is 1/x, second
+    //is atan(x), explained in the XMU-Ts comment somewhere. Essentially
+    //solution is easy, send atan original ops on 12cycles delay so it arrives
+    //just for the atan start.
+    logic [0:0]  DRN_new, DRN_act;
+    logic [31:0] DRN_a [0:11];
+    logic [2:0]  DRN_cnt;
+    logic [3:0]  DRN_opcode;
+    logic [7:0]  DRN_sh_base;
+    logic [23:0] DRN_tag;
+    assign DRN_new = REG_fire & (REG_instr[31:29] == 3'b010) & (~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]));
+    assign DRN_act = |DRN_cnt;
+    always_ff @(posedge clk or negedge rst_n) begin : DRN_CNT
+        if (!rst_n) begin
+            DRN_cnt <= 3'd0;
+        end else begin
+            DRN_cnt <= DRN_new ? 3'd6 : DRN_act ? DRN_cnt - 3'd1 : 3'd0;
+        end
+    end : DRN_CNT
+    always_ff @(posedge clk) begin : DRN //actually cycle through ops
+        for (int i = 0; i < 10; i++) begin
+            DRN_a[i] <= DRN_new ? a[i] : DRN_a[i + 2];
+        end
+        if (DRN_new) begin
+            DRN_a[10]   <= a[10];
+            DRN_a[11]   <= a[11];
+            DRN_opcode  <= XMU_opcode;
+            DRN_sh_base <= XMU_sh_base;
+            DRN_tag     <= {REG_pack, REG_rd, REG_slot, REG_msk};
+        end
+    end : DRN
+
+    logic [0:0]  XMUT_atan, XMUT_last, XMUT_rpl;
+    logic [31:0] XMUT_a [0:1];
+    logic [3:0]  XMUT_opcode;
+    logic [7:0]  XMUT_sh_base;
+    logic [23:0] XMUT_tag;
+    logic [31:0] XMUT_dly [0:1][0:11];
+    logic [11:0] ATAN_dly;
+    always_ff @(posedge clk or negedge rst_n) begin : XMUT_CTRL
+        if (!rst_n) begin
+            XMUT_atan <= 1'b0;
+            XMUT_last <= 1'b0;
+            XMUT_rpl  <= 1'b0;
+            ATAN_dly  <= 12'h0;
+        end else begin
+            XMUT_atan <= DRN_act & (DRN_opcode == 4'b0101);
+            XMUT_last <= DRN_cnt == 3'd1;
+            XMUT_rpl  <= ATAN_dly[11];
+            ATAN_dly  <= {ATAN_dly[10:0], XMUT_atan};
+        end
+    end : XMUT_CTRL
+    always_ff @(posedge clk) begin : XMUT_IN
+        for (int i = 0; i < 2; i++) begin
+            XMUT_a[i] <= ATAN_dly[11] ? XMUT_dly[i][11] : DRN_a[i];
+            XMUT_dly[i][0] <= XMUT_a[i];
+            for (int k = 1; k < 12; k++) begin
+                XMUT_dly[i][k] <= XMUT_dly[i][k - 1];
+            end
+        end
+        XMUT_opcode  <= ATAN_dly[11] ? 4'b0101 : DRN_opcode;
+        XMUT_sh_base <= ATAN_dly[11] ? 8'd23 : DRN_sh_base;
+        XMUT_tag     <= DRN_tag;
+    end : XMUT_IN
+
+    logic [12:0] ATAN_last;
+    logic [17:0] XMUT_fin;
+    logic [23:0] ATAN_tag [0:12];
+    logic [23:0] XMUT_tags [0:17];
+    always_ff @(posedge clk or negedge rst_n) begin : XMUT_VLD
+        if (!rst_n) begin
+            ATAN_last <= 13'h0;
+            XMUT_fin  <= 18'h0;
+        end else begin
+            ATAN_last <= {ATAN_last[11:0], XMUT_last & XMUT_atan};
+            XMUT_fin  <= {XMUT_fin[16:0], ATAN_last[12] | (XMUT_last & ~XMUT_atan)};
+        end
+    end : XMUT_VLD
+
+    //fuck it we ball. yeah im saying f-word now hell yeah
+    //So as im here just decided to do writeback aswell, its cyclic too
+    //And different for atan too.
+    logic [31:0] XMUT_result [0:1];
+    logic [31:0] DRN_res [0:11];
+    always_ff @(posedge clk) begin : XMUT_OUT
+        ATAN_tag[0]  <= XMUT_tag;
+        XMUT_tags[0] <= ATAN_last[12] ? ATAN_tag[12] : XMUT_tag;
+        for (int k = 1; k < 13; k++) begin
+            ATAN_tag[k] <= ATAN_tag[k - 1];
+        end
+        for (int k = 1; k < 18; k++) begin
+            XMUT_tags[k] <= XMUT_tags[k - 1];
+        end
+        for (int i = 0; i < 10; i++) begin
+            DRN_res[i] <= DRN_res[i + 2];
+        end
+        DRN_res[10] <= XMUT_result[0];
+        DRN_res[11] <= XMUT_result[1];
+    end : XMUT_OUT
+
+    logic  [0:0]  XMUT_fire, XMUT_slot;
+    logic  [4:0]  XMUT_pack;
+    logic  [5:0]  XMUT_rd;
+    logic  [11:0] XMUT_msk;
+    assign XMUT_fire = XMUT_fin[17];
+    assign {XMUT_pack, XMUT_rd, XMUT_slot, XMUT_msk} = XMUT_tags[17];
 
     //=> SHTI (Showtime) <=//
     //Showtime babyy, what a name tho
@@ -868,17 +1012,18 @@ module SAM (
             XMU_T XMU_T(
                 .clk(clk),
 
-                .a(a[lane]),
-                .opcode(XMU_opcode),
-                .sh_base(XMU_sh_base),
+                .a(XMUT_a[lane]),
+                .opcode(XMUT_opcode),
+                .sh_base(XMUT_sh_base),
                 .kurv_thr(KURV_CONF[15:9]),
                 .kurv_signed(KURV_CONF[8]),
                 .kurv_oexp(KURV_CONF[7:0]),
 
-                .arctan_loop(its gonna be interesting)
+                .arctan_loop(XMUT_rpl & XMUT_a[lane][30]),
 
-                .rom_addr(CRRY_rom_addr[lane]),
-                .rom_data(CRRY_rom_data[lane]),
+                .rom_addr(rom_addr[lane]),
+                .rom_data(TBL_data[lane]),
+                .result(XMUT_result[lane])
             );
         end
     endgenerate
