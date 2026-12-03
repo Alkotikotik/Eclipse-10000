@@ -16,6 +16,17 @@ module SAM (
     input logic KURV_new,
     input logic [71:0] KURV_data [0:1],
     input logic [23:0] KURV_CONF
+
+    //So when MM runs a kernel it continiosely launches PACKs, it means that
+    //it sends initial PC for PACK and launch number, then PACK picks that
+    //data up and executes the kernel using launch number. And kernel is just
+    //a set of instructions that SAM is gonna run on a lot of data.
+    input logic new_lch,
+    input logic [22:0] PC_lch,
+    input logic [31:0] ln, //launch number, nice pun
+    input logic [11:0] lch_msk,
+
+    output logic lch_awck
 );
 
     //=> PREISS / FILL (Pre-Issue / Fill) <=//
@@ -53,7 +64,6 @@ module SAM (
         end : LANE
     endgenerate
 
-
     typedef enum logic [1:0] {
         FREE, //no kernel on the PACK, aka its free
         HUNGRY, //There is kernel, and it needs next instr
@@ -78,6 +88,7 @@ module SAM (
     logic [5:0]  PACKs_waitrb  [0:31];
     logic [5:0]  PACKs_waitrc  [0:31];
     logic [1:0]  PACKs_conf    [0:31];
+    (* ram_style = "distributed" *) logic [31:0] PACKs_lns [0:31];
 
     logic [31:0] needs_slot;
     logic [31:0] PACKs_isXMUT, PACKs_isATAN;
@@ -166,6 +177,18 @@ module SAM (
     assign instr_ra = ra_used  ? MM_instr[22:17] : 6'd63;//? MM_instr[22:17] : 6'd63;
     assign instr_rb = rb_is_rd ? MM_instr[28:23] : rb_used ? MM_instr[16:11] : 6'd63;
     assign instr_rc = rc_is_ra ? MM_instr[22:17] : rc_used ? MM_instr[10:5]  : 6'd63;
+
+    logic [5:0] lch_comb;
+    always_comb begin : FIND_LCH
+        lch_comb = 6'b1111111; //not found
+        if (new_launch) begin
+            for (int i = 32; i > 0; i--) begin //lowest first
+                lch_comb = PACKs_sts[i] == FREE;
+            end
+        end
+    end : FIND_LCH
+    logic [5:0] PACK_lch
+    always_ff @(posedge clk) PACK_lch <= lch_comb; //always wanted to do one always_ff liner
 
     //Simple round-robin fetching for now, gotta love randomely placed operands in the ISA
     //Also this is kinda expensive, but im afraid there is no way around it.
@@ -368,6 +391,20 @@ module SAM (
             end
         end
     end : ISSUER
+
+    always_ff @(posedge clk) begin : LAUNCHER
+        lch_awck <= 1'b0;
+        if (~&PACK_lch) begin
+            lch_awck <= 1'b1;
+            PACKs_PC[PACK_lch] <= PC_lch;
+            PACKs_lns[PACK_lch] <= ln;
+            PACKs_msks[PACK_lch] <= PC_lch;
+            PACKs_sts[PACK_lch] <= HUNGRY;
+            for (int i = 0; i < 32; i++) begin
+                age_matrix[i][PACK_lch] <= 1'b1;
+            end
+        end
+    end : LAUNCHER
 
     //simple states fsm
     always_ff @(posedge clk or negedge rst_n) begin : PACK_STS
