@@ -452,20 +452,26 @@ module SAM (
     logic [9:0]  rom_addr [0:1];
     logic [9:0]  TBL_addr [0:1];
     logic [5:0]  wd_addr;
+
     assign TBL_addr[0] = KURV_new ? {3'b111, wd_addr, 1'b0} : rom_addr[0];
     assign TBL_addr[1] = KURV_new ? {3'b111, wd_addr, 1'b1} : rom_addr[1];
-    always_ff @(posedge clk) begin : TBL_READ
-        TBL_regs[0] <= TBL[TBL_addr[0]];
-        TBL_regs[1] <= TBL[TBL_addr[1]];
-        TBL_data[0] <= TBL_regs[0];
-        TBL_data[1] <= TBL_regs[1];
-    end : TBL_READ
-    always_ff @(posedge clk) begin : TBL_WRITE
+
+    //Vivado complains and doesn't infer the BRAM so i gotta split them by
+    //ports and blah blah
+    always_ff @(posedge clk) begin : TBL_PORTA
         if (KURV_new) begin
             TBL[TBL_addr[0]] <= KURV_data[0];
+        end
+        TBL_regs[0] <= TBL[TBL_addr[0]];
+        TBL_data[0] <= TBL_regs[0];
+    end : TBL_PORTA
+    always_ff @(posedge clk) begin : TBL_PORTB
+        if (KURV_new) begin
             TBL[TBL_addr[1]] <= KURV_data[1];
         end
-    end : TBL_WRITE
+        TBL_regs[1] <= TBL[TBL_addr[1]];
+        TBL_data[1] <= TBL_regs[1];
+    end : TBL_PORTB
     always_ff @(posedge clk or negedge rst_n) begin : KURV_CNT
         if (!rst_n) begin
             wd_addr <= 6'd0;
@@ -864,9 +870,9 @@ module SAM (
     end : DLY
 
     //So since there are only 2 XMU-Ts and 12 operands i gotta resolve this
-    //somehow. My solution is cyclic delayed register shift, essentially it
+    //somehow. My solution is plain shift delayed register shift, essentially it
     //happens in 6cycles and in each cycle 2operands are loaded into XMU-T's
-    //pipeline by well cycling through operands. So this isn't too bad,
+    //pipeline next one shifti nto it through operands. So this isn't too bad,
     //however there is an atan that takes two iterations, first is 1/x, second
     //is atan(x), explained in the XMU-Ts comment somewhere. Essentially
     //solution is easy, send atan original ops on 12cycles delay so it arrives
@@ -882,14 +888,15 @@ module SAM (
     always_ff @(posedge clk or negedge rst_n) begin : DRN_CNT
         if (!rst_n) begin
             DRN_cnt <= 3'd0;
-        end else begin
+        end else begin //set, dec or stop
             DRN_cnt <= DRN_new ? 3'd6 : DRN_act ? DRN_cnt - 3'd1 : 3'd0;
         end
     end : DRN_CNT
-    always_ff @(posedge clk) begin : DRN //actually cycle through ops
+
+    always_ff @(posedge clk) begin : DRN
         for (int i = 0; i < 10; i++) begin
             DRN_a[i] <= DRN_new ? a[i] : DRN_a[i + 2];
-        end
+        end //load on new drn
         if (DRN_new) begin
             DRN_a[10]   <= a[10];
             DRN_a[11]   <= a[11];
@@ -919,6 +926,7 @@ module SAM (
             ATAN_dly  <= {ATAN_dly[10:0], XMUT_atan};
         end
     end : XMUT_CTRL
+
     always_ff @(posedge clk) begin : XMUT_IN
         for (int i = 0; i < 2; i++) begin
             XMUT_a[i] <= ATAN_dly[11] ? XMUT_dly[i][11] : DRN_a[i];
@@ -976,26 +984,30 @@ module SAM (
 
     //=> SHTI (Showtime) <=//
     //Showtime babyy, what a name tho
-    logic [31:0] result [0:11];
+    logic [31:0] GUCH_result [0:11];
+    logic [31:0] XMUM_result [0:11];
     logic [11:0] cmp_tru;
-    genvar GUCH;
     generate
-        for (GUCH = 0; GUCH < 12; GUCH++) begin
+        for (lane = 0; lane < 12; lane++) begin
             GUCH GUCH (
                 .clk(clk),
-                .efp_op(zero_off[0]), .int_op(zero_off[1]), .int_sh(zero_off[7:2]), .cexp_const(zero_off[16:8]),
-                .neg_p(one_off[0]), .neg_c(one_off[1]), .dec_signed(one_off[2]), .sh_shr(one_off[3]), .sh_var(one_off[4]),
-                .INMODE1(one_off[9:5]), .abs_int(1'b0),
-                .INMODE2(INMODE2),
-                .int_mul(int_mul),
-                .OPMODE2(OPMODE2),
-                .OPMODE3(five_off[10:4]), .ALUMODE3(five_off[3:0]),
+
+                .efp_op(zero_off[0]), .int_op(zero_off[1]), .int_mul(int_mul), .cmp_signed(one_off[2]),
+                .neg_p(one_off[0]), .neg_c(one_off[1]), .sat_01(sat_01), .abs_int(1'b0), .abs_efp(abs_efp),
+                .sh_shr(one_off[3]), .sh_var(one_off[4]),
+
                 .secret_code(secret_code),
-                .abs_efp(abs_efp),
-                .sat_01(sat_01),
-                .a(a[GUCH]), .b(b[GUCH]), .c(c[GUCH]),
-                .result(result[GUCH]),
-                .cmp_tru(cmp_tru[GUCH])
+                .int_sh(zero_off[7:2]),
+
+                .cexp_const(zero_off[16:8]),
+                .OPMODE2(OPMODE2), .OPMODE3(five_off[10:4]),
+                .INMODE1(one_off[9:5]), .INMODE2(INMODE2),
+                .ALUMODE3(five_off[3:0]),
+
+                .a(a[lane]), .b(b[lane]), .c(c[lane]),
+
+                .result(GUCH_result[lane]),
+                .cmp_tru(cmp_tru[lane])
             );
         end
         for (lane = 0; lane < 12; lane++) begin //6 XMU-Ms per SAM; limited by LUTs(something exciting is coming up, so might expand to 12 soon))) alr i did expand it to twelve, also this comment is getting unreseanably long, which is a bad thing, or a good thing i don't know, but it certainly feels great to type it
@@ -1006,6 +1018,7 @@ module SAM (
                 .opcode(XMU_opcode[2:0]),
                 .a(a[lane]), .b(b[lane]), .c(c[lane]),
 
+                .result(XMUM_result[lane])
             );
         end
         for (lane = 0; lane < 2; lane++) begin //2 XMU_Ts per SAM; limited by BRAM reads(and LUTs)
@@ -1023,6 +1036,7 @@ module SAM (
 
                 .rom_addr(rom_addr[lane]),
                 .rom_data(TBL_data[lane]),
+
                 .result(XMUT_result[lane])
             );
         end
