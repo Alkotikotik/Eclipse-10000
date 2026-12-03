@@ -15,7 +15,7 @@ module SAM (
     //writes to TBL. And XMU_T just reads KURV_CONF
     input logic KURV_new,
     input logic [71:0] KURV_data [0:1],
-    input logic [23:0] KURV_CONF
+    input logic [23:0] KURV_CONF,
 
     //So when MM runs a kernel it continiosely launches PACKs, it means that
     //it sends initial PC for PACK and launch number, then PACK picks that
@@ -178,16 +178,21 @@ module SAM (
     assign instr_rb = rb_is_rd ? MM_instr[28:23] : rb_used ? MM_instr[16:11] : 6'd63;
     assign instr_rc = rc_is_ra ? MM_instr[22:17] : rc_used ? MM_instr[10:5]  : 6'd63;
 
-    logic [5:0] lch_comb;
+    logic [5:0]  lch_comb, PACK_lch;
+    logic [22:0] LCH_pc;
+    logic [31:0] LCH_ln;
+    logic [11:0] LCH_mask;
     always_comb begin : FIND_LCH
-        lch_comb = 6'b1111111; //not found
-        if (new_launch) begin
-            for (int i = 32; i > 0; i--) begin //lowest first
-                lch_comb = PACKs_sts[i] == FREE;
+        lch_comb = 6'b111111; //not found
+        if (new_lch) begin
+            for (int i = 31; i >= 0; i--) begin //lowest first
+                if ((PACKs_sts[i] == FREE) & (PACK_lch != 6'(i))) begin
+                    lch_comb = 6'(i);
+                end
             end
         end
     end : FIND_LCH
-    logic [5:0] PACK_lch
+    assign lch_awck = ~&lch_comb;
     always_ff @(posedge clk) PACK_lch <= lch_comb; //always wanted to do one always_ff liner
 
     //Simple round-robin fetching for now, gotta love randomely placed operands in the ISA
@@ -225,15 +230,17 @@ module SAM (
         (FILL_rb[5:4] == FILL_rc[5:4]) & ~&FILL_rb[5:4]
     };
     logic [4:0] PACK_nxt;
+    logic [0:0] PC_live;
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
         if (!rst_n) begin //long time no see rst...
             PACK_cnt <= 5'h0;
             acc_instr <= 1'b0;
             FILL_valid <= 1'b0;
+            PC_live <= 1'b0;
         end else begin
             PACK_nxt <= PACK_cnt + 5'h1;
             acc_instr <= 1'b0;
-            FILL_valid <= new_instr & (PACKs_sts[PACK_cnt] == HUNGRY);
+            FILL_valid <= new_instr & PC_live & (PACKs_sts[PACK_cnt] == HUNGRY);
             FILL_pack <= PACK_cnt;
             FILL_rds  <= PACKs_rds[PACK_cnt];
             FILL_rd   <= instr_rd;
@@ -247,7 +254,8 @@ module SAM (
                 PACK_cnt <= PACK_nxt;
                 PC <= PACKs_PCs[PACK_nxt];
                 PACK_PC <= PACK_nxt;
-                if (PACKs_sts[PACK_cnt] == HUNGRY) begin //needs fetch state
+                PC_live <= PACKs_sts[PACK_nxt] != FREE;
+                if (PC_live & (PACKs_sts[PACK_cnt] == HUNGRY)) begin //needs fetch state
                     acc_instr <= 1'b1;
                 end
             end
@@ -270,6 +278,9 @@ module SAM (
             needs_slot[FILL_pack] <= ~&FILL_rd;
             PACKs_isXMUT[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (~FILL_instr[4] | (FILL_instr[3] & ~FILL_instr[1]));
             PACKs_isATAN[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (FILL_instr[4:1] == 4'b0101);
+        end
+        if (~&PACK_lch) begin
+            PACKs_PCs[PACK_lch[4:0]] <= LCH_pc;
         end
     end : FILLER
 
@@ -382,29 +393,45 @@ module SAM (
     always_ff @(posedge clk) begin : ISSUER
         for (int k = 0; k < 32; k++) begin
             if (iss_win[k]) begin
-                PACKs_msks[k] <= 12'hFFF; //all active for now
                 if (needs_slot[k]) begin
                     PACKs_used[k][PACKs_used[k][0]] <= needs_slot[k]; //nice comeback
                     PACKs_rds [k][PACKs_used[k][0]] <= PACKs_waitrd[k];
                     //if issued its good
                 end
+            end else if (PACK_lch == 6'(k)) begin
+                PACKs_msks[k] <= LCH_mask;
             end
         end
     end : ISSUER
 
     always_ff @(posedge clk) begin : LAUNCHER
-        lch_awck <= 1'b0;
+        LCH_pc  <= PC_lch;
+        LCH_ln  <= ln;
+        LCH_mask <= lch_msk;
         if (~&PACK_lch) begin
-            lch_awck <= 1'b1;
-            PACKs_PC[PACK_lch] <= PC_lch;
-            PACKs_lns[PACK_lch] <= ln;
-            PACKs_msks[PACK_lch] <= PC_lch;
-            PACKs_sts[PACK_lch] <= HUNGRY;
-            for (int i = 0; i < 32; i++) begin
-                age_matrix[i][PACK_lch] <= 1'b1;
-            end
+            PACKs_lns[PACK_lch[4:0]] <= LCH_ln;
         end
     end : LAUNCHER
+
+    always_ff @(posedge clk or negedge rst_n) begin : AGER
+        if (!rst_n) begin
+            for (int i = 0; i < 32; i++) begin
+                for (int j = 0; j < 32; j++) begin
+                    age_matrix[i][j] <= 1'b0;
+                end
+            end
+        end else if (~&PACK_lch) begin
+            for (int i = 1; i < 32; i++) begin
+                for (int j = 0; j < i; j++) begin
+                    if (PACK_lch[4:0] == 5'(i)) begin
+                        age_matrix[i][j] <= 1'b0; //set an age matrix as i explaied
+                    end else if (PACK_lch[4:0] == 5'(j)) begin
+                        age_matrix[i][j] <= 1'b1;
+                    end
+                end
+            end
+        end
+    end : AGER
 
     //simple states fsm
     always_ff @(posedge clk or negedge rst_n) begin : PACK_STS
@@ -418,6 +445,8 @@ module SAM (
                     PACKs_sts[k] <= HUNGRY;
                 end else if (FILL_valid & (FILL_pack == 5'(k))) begin
                     PACKs_sts[k] <= WAITING;
+                end else if (PACK_lch == 6'(k)) begin
+                    PACKs_sts[k] <= HUNGRY;
                 end
             end
         end
