@@ -69,6 +69,7 @@ module SAM (
         HUNGRY, //There is kernel, and it needs next instr
         WAITING //PACK stores decoded instruction, but not neccessary ready, it can still be blocked by deps or XMU-T gating stuff
     } PACK_sts;
+
     //So in SIMT PACKs can issue instruction even if previos issue of that
     //exact PACK hasn't finished. The only issue is the hazard of using
     //register that hasn't been written yet but should have been. Write-use or
