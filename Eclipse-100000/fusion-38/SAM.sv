@@ -55,9 +55,9 @@ module SAM (
 
 
     typedef enum logic [1:0] {
-        FREE,
-        FETCH,
-        INSTR
+        FREE, //no kernel on the PACK, aka its free
+        HUNGRY, //There is kernel, and it needs next instr
+        WAITING //PACK stores decoded instruction, but not neccessary ready, it can still be blocked by deps or XMU-T gating stuff
     } PACK_sts;
     //So in SIMT PACKs can issue instruction even if previos issue of that
     //exact PACK hasn't finished. The only issue is the hazard of using
@@ -210,7 +210,7 @@ module SAM (
         end else begin
             PACK_nxt <= PACK_cnt + 5'h1;
             acc_instr <= 1'b0;
-            FILL_valid <= new_instr & (PACKs_sts[PACK_cnt] == FETCH);
+            FILL_valid <= new_instr & (PACKs_sts[PACK_cnt] == HUNGRY);
             FILL_pack <= PACK_cnt;
             FILL_rds  <= PACKs_rds[PACK_cnt];
             FILL_rd   <= instr_rd;
@@ -224,7 +224,7 @@ module SAM (
                 PACK_cnt <= PACK_nxt;
                 PC <= PACKs_PCs[PACK_nxt];
                 PACK_PC <= PACK_nxt;
-                if (PACKs_sts[PACK_cnt] == FETCH) begin //needs fetch state
+                if (PACKs_sts[PACK_cnt] == HUNGRY) begin //needs fetch state
                     acc_instr <= 1'b1;
                 end
             end
@@ -272,7 +272,7 @@ module SAM (
     always_comb begin : PICKER
         isscomb = 6'b111111; //not found
         for (int k = 0; k < 32; k++) begin //check is PACK is ready for each PACK
-            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == INSTR & (~needs_slot[k] | ~&PACKs_used[k]) & ~PREISS_winner[k] & (~PACKs_isXMUT[k] | (PACKs_isATAN[k] ? ATAN_open : XMUT_open));
+            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == WAITING & (~needs_slot[k] | ~&PACKs_used[k]) & ~PREISS_winner[k] & (~PACKs_isXMUT[k] | (PACKs_isATAN[k] ? ATAN_open : XMUT_open));
         end
         for (int i = 0; i < 32; i++) begin
             any = 1'b1; //for each matrix check if its free and whether its oldest for everyone else.
@@ -378,9 +378,9 @@ module SAM (
         end else begin
             for (int k = 0; k < 32; k++) begin
                 if (iss_win[k]) begin
-                    PACKs_sts[k] <= FETCH;
+                    PACKs_sts[k] <= HUNGRY;
                 end else if (FILL_valid & (FILL_pack == 5'(k))) begin
-                    PACKs_sts[k] <= INSTR;
+                    PACKs_sts[k] <= WAITING;
                 end
             end
         end
