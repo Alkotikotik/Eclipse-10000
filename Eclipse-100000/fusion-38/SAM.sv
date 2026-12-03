@@ -76,22 +76,24 @@ module SAM (
     //that are in the pipeline and if PACK wants to issue an instruction it
     //has to make sure they don't collide. 5 bits to address a PACK btw
     //My encoding is (85 total bits): (much more now)
-    logic [31:0] PACKs_instrs  [0:31];
-    logic [22:0] PACKs_PCs     [0:31];
-    logic [11:0] PACKs_msks    [0:31];     //valid/invalid mask for each GUCH for divergence
+    //Yup i moved bunch of stuff to LUTRAM, it saves like 900LUTs, i love
+    //lutram actually.
+    (* ram_style = "distributed" *) logic [31:0] PACKs_instrs  [0:31];
+    (* ram_style = "distributed" *) logic [11:0] PACKs_msks    [0:31];     //valid/invalid mask for each GUCH for divergence
+    (* ram_style = "distributed" *) logic [5:0]  PACKs_waitra  [0:31]; //registers for waiting PACKs
+    (* ram_style = "distributed" *) logic [5:0]  PACKs_waitrb  [0:31];
+    (* ram_style = "distributed" *) logic [5:0]  PACKs_waitrc  [0:31];
+    (* ram_style = "distributed" *) logic [1:0]  PACKs_conf    [0:31];
+    (* ram_style = "distributed" *) logic [31:0] PACKs_lns     [0:31]; //launch numbers
     PACK_sts     PACKs_sts     [0:31];    //states: free / needs fetch / instr buffered
+    logic [22:0] PACKs_PCs     [0:31];
     logic [1:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
     logic [1:0][5:0] PACKs_rds [0:31];  //2 rds i've been talking about
     logic [1:0]  PACKs_blk     [0:31]; //2 per pack, whether instr was loaded or blocked
     logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
-    logic [5:0]  PACKs_waitra  [0:31];
-    logic [5:0]  PACKs_waitrb  [0:31];
-    logic [5:0]  PACKs_waitrc  [0:31];
-    logic [1:0]  PACKs_conf    [0:31];
-    (* ram_style = "distributed" *) logic [31:0] PACKs_lns [0:31];
+    logic [31:0] PACKs_isXMUT, PACKs_isATAN;
 
     logic [31:0] needs_slot;
-    logic [31:0] PACKs_isXMUT, PACKs_isATAN;
     logic [1:0]  ISS_hold;
     logic [0:0]  ISS_free;
 
@@ -179,6 +181,7 @@ module SAM (
     assign instr_rc = rc_is_ra ? MM_instr[22:17] : rc_used ? MM_instr[10:5]  : 6'd63;
 
     logic [5:0]  lch_comb, PACK_lch;
+    logic [31:0] LCH_hot;
     logic [22:0] LCH_pc;
     logic [31:0] LCH_ln;
     logic [11:0] LCH_mask;
@@ -186,7 +189,7 @@ module SAM (
         lch_comb = 6'b111111; //not found
         if (new_lch) begin
             for (int i = 31; i >= 0; i--) begin //lowest first
-                if ((PACKs_sts[i] == FREE) & (PACK_lch != 6'(i))) begin
+                if ((PACKs_sts[i] == FREE) & ~LCH_hot[i]) begin
                     lch_comb = 6'(i);
                 end
             end
@@ -194,6 +197,21 @@ module SAM (
     end : FIND_LCH
     assign lch_awck = ~&lch_comb;
     always_ff @(posedge clk) PACK_lch <= lch_comb; //always wanted to do one always_ff liner
+    always_ff @(posedge clk or negedge rst_n) begin : LCH_DEC
+        if (!rst_n) begin
+            LCH_hot <= 32'h0;
+        end else begin
+            //this is the same thing as i do for winner, and i realized that
+            //i haven't explain it. So, instead of 5bit compare each time
+            //i want to use it, bc PACK is addressed by 5bits, i compare all
+            //32 PACKs at ones using a loop, and since only one bit is true
+            //It works. Kinda hard to explain, main purpose is reduce fanout
+            //and save luts(this one saves 900 holy shit).
+            for (int k = 0; k < 32; k++) begin
+                LCH_hot[k] <= lch_comb == 6'(k);
+            end
+        end
+    end : LCH_DEC
 
     //Simple round-robin fetching for now, gotta love randomely placed operands in the ISA
     //Also this is kinda expensive, but im afraid there is no way around it.
@@ -279,8 +297,10 @@ module SAM (
             PACKs_isXMUT[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (~FILL_instr[4] | (FILL_instr[3] & ~FILL_instr[1]));
             PACKs_isATAN[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (FILL_instr[4:1] == 4'b0101);
         end
-        if (~&PACK_lch) begin
-            PACKs_PCs[PACK_lch[4:0]] <= LCH_pc;
+        for (int k = 0; k < 32; k++) begin
+            if (LCH_hot[k]) begin
+                PACKs_PCs[k] <= LCH_pc;
+            end
         end
     end : FILLER
 
@@ -340,34 +360,36 @@ module SAM (
     //=> ISS (Issue) <=//
     //Decode and fetch instruction instruction, choose PACK, and then issue.
 
-    //if first slot is used, second one gotta be unused.
-    //If first is unused, then we're good.
-    logic  free;
+    //So this is second stage of winner mux, it uses computed results from
+    //PREISS and actually assings a winner.
+    logic free;
     logic [5:0]  win_a, win_b, win_c, win_rd;
     logic [31:0] win_instr;
     logic [11:0] win_msk;
     logic [1:0]  win_conf;
     logic [0:0]  win_XMUT, win_ATAN;
+    logic [4:0]  win_idx;
+    always_comb begin : WIN_ENCO
+        win_idx = 5'h1F;
+        for (int k = 0; k < 32; k++) begin
+            win_idx = win_idx & (PREISS_winner[k] ? 5'(k) : 5'h1F);
+        end
+    end : WIN_ENCO
+
     always_comb begin : WIN_MUX
         free      = 1'b0;
-        win_a     = 6'h0;
-        win_b     = 6'h0;
-        win_c     = 6'h0;
+        win_a     = PACKs_waitra[win_idx];
+        win_b     = PACKs_waitrb[win_idx];
+        win_c     = PACKs_waitrc[win_idx];
         win_rd    = 6'h0;
-        win_instr = 32'h0;
-        win_msk   = 12'h0;
-        win_conf  = 2'h0;
+        win_instr = PACKs_instrs[win_idx];
+        win_msk   = PACKs_msks[win_idx];
+        win_conf  = PACKs_conf[win_idx];
         win_XMUT  = 1'b0;
         win_ATAN  = 1'b0;
         for (int k = 0; k < 32; k++) begin //operands for each winner
             free      = free      | (PACKs_used[k][0] & PREISS_winner[k]);
-            win_a     = win_a     | (PACKs_waitra[k] & {6{PREISS_winner[k]}});
-            win_b     = win_b     | (PACKs_waitrb[k] & {6{PREISS_winner[k]}});
-            win_c     = win_c     | (PACKs_waitrc[k] & {6{PREISS_winner[k]}});
             win_rd    = win_rd    | (PACKs_waitrd[k] & {6{PREISS_winner[k]}});
-            win_instr = win_instr | (PACKs_instrs[k] & {32{PREISS_winner[k]}});
-            win_msk   = win_msk   | (PACKs_msks[k]   & {12{PREISS_winner[k]}});
-            win_conf  = win_conf  | (PACKs_conf[k]   & {2{PREISS_winner[k]}});
             win_XMUT  = win_XMUT  | (PACKs_isXMUT[k] & PREISS_winner[k]);
             win_ATAN  = win_ATAN  | (PACKs_isATAN[k] & PREISS_winner[k]);
         end
@@ -398,11 +420,15 @@ module SAM (
                     PACKs_rds [k][PACKs_used[k][0]] <= PACKs_waitrd[k];
                     //if issued its good
                 end
-            end else if (PACK_lch == 6'(k)) begin
-                PACKs_msks[k] <= LCH_mask;
             end
         end
     end : ISSUER
+
+    always_ff @(posedge clk) begin : MSK_WR
+        if (~&PACK_lch) begin
+            PACKs_msks[PACK_lch[4:0]] <= LCH_mask;
+        end
+    end : MSK_WR
 
     always_ff @(posedge clk) begin : LAUNCHER
         LCH_pc  <= PC_lch;
@@ -420,12 +446,12 @@ module SAM (
                     age_matrix[i][j] <= 1'b0;
                 end
             end
-        end else if (~&PACK_lch) begin
+        end else begin
             for (int i = 1; i < 32; i++) begin
                 for (int j = 0; j < i; j++) begin
-                    if (PACK_lch[4:0] == 5'(i)) begin
+                    if (LCH_hot[i]) begin
                         age_matrix[i][j] <= 1'b0; //set an age matrix as i explaied
-                    end else if (PACK_lch[4:0] == 5'(j)) begin
+                    end else if (LCH_hot[j]) begin
                         age_matrix[i][j] <= 1'b1;
                     end
                 end
@@ -445,7 +471,7 @@ module SAM (
                     PACKs_sts[k] <= HUNGRY;
                 end else if (FILL_valid & (FILL_pack == 5'(k))) begin
                     PACKs_sts[k] <= WAITING;
-                end else if (PACK_lch == 6'(k)) begin
+                end else if (LCH_hot[k]) begin
                     PACKs_sts[k] <= HUNGRY;
                 end
             end
