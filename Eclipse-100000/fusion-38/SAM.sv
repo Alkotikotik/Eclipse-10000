@@ -28,7 +28,6 @@ module SAM (
 
     output logic lch_awck
 );
-
     //=> PREISS / FILL (Pre-Issue / Fill) <=//
     //Obviosely full issuer didn't fit into ISS, as expected.
     //So new PREISS stage, here i find the winner and issue only next cycle.
