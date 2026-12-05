@@ -9,7 +9,7 @@ Every instruction is 32 bits. [31:29] is the instruction group, for encoding pri
 010 : XMU (XMU-T and XMU-M)
 011 : Memory
 100 : GUCH (everything that isn't FMA or IFMA)
-101 : reserved (branches / masks)
+101 : Control flow (branches / counters / calls)
 110 : reserved (PACK control)
 111 : reserved (uniforms / XMU-T KURV config / future units)
 
@@ -205,5 +205,56 @@ ALU (main_op 100) <<==
 010000 : I2F    rd, ra
 0101cc : F2I    rd, ra         //cc = round code
 100scc : ICMP   ra, rb         //pred = ra <cc> rb, s = signed
+110scc : ICMPI  ra, imm14      //imm14 = {[28:23], [16:11], [1:0]}, signed
 
 main_op 101 - 111 : reserved
+
+//Control flow
+Every lane has a 6-bit counter per PACK, a lane is on when its counter is 0.
+CMP writes cmp_tru per lane, CNT reads it.
+CNT jumps to target when no lane is on after the update. Jumps inside a loop go to its NEXT.
+Every scope end subtracts what its scope added.
+
+CNT <<==
+[31:29] 101
+[28]    1
+[27:25] select
+[24:23] amount
+[22:0]  target
+==>>
+
+CNT select, amount, target    //counter += amount for the selected lanes, floor 0
+
+//Select codes
+000 : all
+001 : off
+010 : on & cmp_tru
+011 : off | cmp_tru
+100 : counter == 1
+101 - 111 : reserved
+
+//Amount codes
+00 : +1
+01 : +2
+10 : -1
+11 : -2
+
+BRJ    = CNT off|cmp_tru, +1, target    //if
+INCCNT = CNT off, +2                    //loop entry
+BRL    = CNT on&cmp_tru, +2, next       //break
+CONT   = CNT on&cmp_tru, +1, next       //continue
+NEXT   = CNT ==1, -1, exit              //iteration end, followed by JMP loop
+SCEND  = CNT all, -1                    //if scope end, -2 for a loop
+
+Branch <<==
+[31:29] 101
+[28]    0
+[27:26] br_op
+[25:23] slot
+[22:0]  target
+==>>
+
+00 : JMP   target
+01 : CALL  slot, target    //8 return slots per PACK, slot = longest call path from the kernel
+10 : RET   slot
+11 : END                   //PACK -> FREE
