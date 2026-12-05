@@ -93,6 +93,7 @@ module SAM (
     logic [1:0][5:0] PACKs_rds [0:31];  //2 rds i've been talking about
     logic [1:0]  PACKs_blk     [0:31]; //2 per pack, whether instr was loaded or blocked
     logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
+    logic [11:0] PACKs_trus    [0:31];
     logic [31:0] PACKs_isXMUT, PACKs_isATAN;
 
     logic [31:0] needs_slot;
@@ -171,6 +172,11 @@ module SAM (
                     end
                     default: ;
                 endcase
+            end
+            3'b101: begin
+                if (MM_instr[28]) begin
+                    cnt_instr <= 1'b1;
+                end
             end
             default: ;
         endcase
@@ -637,6 +643,44 @@ module SAM (
         INIT_slot  <= ISS_slot;
     end
 
+    //So here happens all cmp logic, and doesn't matter what happens next or
+    //before or now, it just does its cmp thing and then frees the pack up
+    always_comb begin
+        if (ISS_cnt_inst) begin
+            cnt_pend = 1'b0; //feels weird writing it here
+            if (ISS_instr[25:24] == 2'b00) begin
+                cnt_val = 3'b010;
+            end else begin
+                cnt_val = {ISS_instr[25], ISS_instr[25:24]};
+            end
+            for (int i = 0; i < 11; i++) begin
+                unique case (ISS_instr[27:25])
+                    3'b000: PACKs_cnt[issued_PACK][i] <= PACKs_cnt[issued_PACK][i] + cnt_val;
+                    3'b001: begin
+                        if (PACKs_cnt[issued_PACK][i] != 6'h0) begin
+                            PACKs_cnt[issued_PACK][i] <= PACKs_cnt[issued_PACK][i] + cnt_val;
+                        end
+                    end
+                    3'b010: begin
+                        if (PACKs_cnt[issued_PACK][i] == 6'h0 & cmp_tru[i]) begin
+                            PACKs_cnt[issued_PACK][i] <= PACKs_cnt[issued_PACK][i] + cnt_val;
+                        end
+                    end
+                    3'b001: begin
+                        if (PACKs_cnt[issued_PACK][i] != 6'h0 | cmp_tru[i]) begin
+                            PACKs_cnt[issued_PACK][i] <= PACKs_cnt[issued_PACK][i] + cnt_val;
+                        end
+                    end
+                    3'b001: begin
+                        if (PACKs_cnt[issued_PACK][i] == 6'h1) begin
+                            PACKs_cnt[issued_PACK][i] <= PACKs_cnt[issued_PACK][i] + cnt_val;
+                        end
+                    end
+                endcase
+            end
+        end
+    end
+
     //=> CONST (Constant) <=//
     //Choose between consts or reg read
 
@@ -960,7 +1004,6 @@ module SAM (
         //false, nothing happens. And so from only that (and target bits)
         //All those instructions can be created, just read the isa
 
-
         //So this is a really cool thing, this is basically a 13 DLY stages.
         //Just read it, no need for words.
         for (int k = 1; k < 14; k++) begin
@@ -1117,7 +1160,7 @@ module SAM (
                 .a(a[lane]), .b(b[lane]), .c(c[lane]),
 
                 .result(GUCH_result[lane]),
-                .cmp_tru(cmp_tru[lane])
+                .cmp_tru(cmp_tru[lane] & ~cmp_pend)
             );
         end
         for (lane = 0; lane < 12; lane++) begin //6 XMU-Ms per SAM; limited by LUTs(something exciting is coming up, so might expand to 12 soon))) alr i did expand it to twelve, also this comment is getting unreseanably long, which is a bad thing, or a good thing i don't know, but it certainly feels great to type it

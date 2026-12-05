@@ -234,8 +234,8 @@ CNT select, amount, target    //counter += amount for the selected lanes, floor 
 101 - 111 : reserved
 
 //Amount codes
-00 : +1
-01 : +2
+00 : +2
+01 : +1
 10 : -1
 11 : -2
 
