@@ -86,7 +86,7 @@ module SAM (
     (* ram_style = "distributed" *) logic [1:0]  PACKs_conf    [0:31];
     (* ram_style = "distributed" *) logic [31:0] PACKs_lns     [0:31]; //launch numbers
     (* ram_style = "distributed" *) logic [11:0][5:0] PACKs_cnt[0:31]; //6bit cnt per lane, only if cnt is 0; lane is active
-    (* ram_style = "distributed" *) logic [22:0][7:0] PACKs_ret[0:31]; //8return addresses per PACK
+    (* ram_style = "distributed" *) logic [7:0][22:0] PACKs_ret[0:31]; //8return addresses per PACK
     PACK_sts     PACKs_sts     [0:31];    //states: free / needs fetch / instr buffered
     logic [22:0] PACKs_PCs     [0:31];
     logic [1:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
@@ -102,7 +102,7 @@ module SAM (
 
     //just a big mux on operands, every flag i could possibly need(for now)
     logic [5:0] instr_rd, instr_ra, instr_rb, instr_rc;
-    logic [0:0] FMA_instr, IFMA_instr, XMU_instr, MEM_instr, GUCH_instr;
+    logic [0:0] FMA_instr, IFMA_instr, XMU_instr, MEM_instr, GUCH_instr, cnt_instr;
 
     //ALU here is misc GUCH ops, like i2f, add/sub shift etc
     logic [5:0] alu_op;
@@ -134,6 +134,7 @@ module SAM (
         XMU_instr  = 1'b0;
         MEM_instr  = 1'b0;
         GUCH_instr = 1'b0;
+        cnt_instr  = 1'b0;
         unique case (MM_instr[31:29])
             3'b000: begin //FMA
                 {rd_used, ra_used, rb_used, rc_used} = 4'b1111;
@@ -175,7 +176,7 @@ module SAM (
             end
             3'b101: begin
                 if (MM_instr[28]) begin
-                    cnt_instr <= 1'b1;
+                    cnt_instr = 1'b1;
                 end
             end
             default: ;
@@ -645,37 +646,46 @@ module SAM (
 
     //So here happens all cmp logic, and doesn't matter what happens next or
     //before or now, it just does its cmp thing and then frees the pack up
-    always_comb begin
+    logic [0:0] ISS_cnt_inst, cnt_pend;
+    logic [5:0] cnt_val;
+    logic [6:0] cnt_sum [0:11];
+    logic [5:0] cnt_nxt [0:11];
+    assign ISS_cnt_inst = isINIT_valid & ~|ISS_hold & (ISS_instr[31:28] == 4'b1011);
+    assign cnt_val = (ISS_instr[24:23] == 2'b00) ? 6'd2 : {{5{ISS_instr[24]}}, ISS_instr[24] ^ ISS_instr[23]};
+    always_comb begin : CNT_FLOOR
+        for (int i = 0; i < 12; i++) begin
+            cnt_sum[i] = {1'b0, PACKs_cnt[PACK_ISS][i]} + {cnt_val[5], cnt_val};
+            cnt_nxt[i] = (cnt_val[5] & cnt_sum[i][6]) ? 6'h0 : cnt_sum[i][5:0];
+        end
+    end : CNT_FLOOR
+
+    always_ff @(posedge clk) begin
         if (ISS_cnt_inst) begin
-            cnt_pend = 1'b0; //feels weird writing it here
-            if (ISS_instr[25:24] == 2'b00) begin
-                cnt_val = 3'b010;
-            end else begin
-                cnt_val = {ISS_instr[25], ISS_instr[25:24]};
-            end
-            for (int i = 0; i < 11; i++) begin
+            cnt_pend <= 1'b0; //feels weird writing it here
+            for (int i = 0; i < 12; i++) begin
                 unique case (ISS_instr[27:25])
-                    3'b000: PACKs_cnt[issued_PACK][i] <= PACKs_cnt[issued_PACK][i] + cnt_val;
+                    3'b000: PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
                     3'b001: begin
-                        if (PACKs_cnt[issued_PACK][i] != 6'h0) begin
-                            PACKs_cnt[issued_PACK][i] <= PACKs_cnt[issued_PACK][i] + cnt_val;
+                        if (PACKs_cnt[PACK_ISS][i] != 6'h0) begin
+                            PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
                         end
                     end
                     3'b010: begin
-                        if (PACKs_cnt[issued_PACK][i] == 6'h0 & cmp_tru[i]) begin
-                            PACKs_cnt[issued_PACK][i] <= PACKs_cnt[issued_PACK][i] + cnt_val;
+                        if (PACKs_cnt[PACK_ISS][i] == 6'h0 & PACKs_trus[PACK_ISS][i]) begin
+                            PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
                         end
                     end
-                    3'b001: begin
-                        if (PACKs_cnt[issued_PACK][i] != 6'h0 | cmp_tru[i]) begin
-                            PACKs_cnt[issued_PACK][i] <= PACKs_cnt[issued_PACK][i] + cnt_val;
+                    3'b011: begin
+                        if (PACKs_cnt[PACK_ISS][i] != 6'h0 | PACKs_trus[PACK_ISS][i]) begin
+                            PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
                         end
                     end
-                    3'b001: begin
-                        if (PACKs_cnt[issued_PACK][i] == 6'h1) begin
-                            PACKs_cnt[issued_PACK][i] <= PACKs_cnt[issued_PACK][i] + cnt_val;
+                    3'b100: begin
+                        if (PACKs_cnt[PACK_ISS][i] == 6'h1) begin
+                            PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
                         end
                     end
+                    default: ;
                 endcase
             end
         end
@@ -825,6 +835,7 @@ module SAM (
     logic [1:0] dec_secret_code;
     logic [0:0] dec_efp_op, dec_int_op, dec_int_mul, dec_signed, dec_neg_p, dec_neg_c;
     logic [0:0] dec_sh_shr, dec_sh_var, dec_abs_efp, dec_sat_01;
+    logic [0:0] br_instr, cmp_instr;
     //Alright so this little guy was a DECODER_JR previosely, but now im
     //realizing that its a DECODER_MJ. Just feels better to decode in
     //always_comb, additionally signals are avaliable straight away so its
@@ -848,6 +859,8 @@ module SAM (
         dec_OPMODE2     = 7'b0001100;
         dec_OPMODE3     = 7'b0010011;
         dec_ALUMODE3    = 4'b0000;
+        br_instr        = 1'b0;
+        cmp_instr       = 1'b0;
         unique case (CONST_instr[31:29])
             3'b000: begin //FMA
                 {dec_efp_op, dec_int_op} = 2'b10;
@@ -953,14 +966,14 @@ module SAM (
                             end
                         endcase
                     end
-                    3'b010: begin
-                        if (CONST_instr[28]) begin
-                            br_instr = 1'b1;
-                        end else begin
-                            cmp_instr = 1'b1;
-                        end
-                    end
                 endcase
+            end
+            3'b101: begin
+                if (CONST_instr[28]) begin
+                    br_instr = 1'b1;
+                end else begin
+                    cmp_instr = 1'b1;
+                end
             end
         endcase
     end : DECODER_MJ
@@ -1160,7 +1173,7 @@ module SAM (
                 .a(a[lane]), .b(b[lane]), .c(c[lane]),
 
                 .result(GUCH_result[lane]),
-                .cmp_tru(cmp_tru[lane] & ~cmp_pend)
+                .cmp_tru(cmp_tru[lane])
             );
         end
         for (lane = 0; lane < 12; lane++) begin //6 XMU-Ms per SAM; limited by LUTs(something exciting is coming up, so might expand to 12 soon))) alr i did expand it to twelve, also this comment is getting unreseanably long, which is a bad thing, or a good thing i don't know, but it certainly feels great to type it
