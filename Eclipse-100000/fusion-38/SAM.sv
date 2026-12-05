@@ -52,13 +52,13 @@ module SAM (
         for (lane = 0; lane < 12; lane++) begin : LANE
             for (bank = 0; bank < 3; bank++) begin : BANK
                 (* ram_style = "block" *) logic [31:0] mem [0:511];
-                always_ff @(posedge clk) begin
+                always_ff @(posedge clk) begin : W_R //world record
                     if (RF_we[bank] & RF_wmsk[lane]) begin
                         mem[RF_waddr[bank]] <= RF_wdata[lane][bank]; //write
                     end
                     PACK_regs[lane][bank] <= mem[RF_raddr[bank]]; //read
                     PACK_rdata[lane][bank] <= PACK_regs[lane][bank];
-                end
+                end : W_R
             end : BANK
         end : LANE
     endgenerate
@@ -85,6 +85,8 @@ module SAM (
     (* ram_style = "distributed" *) logic [5:0]  PACKs_waitrc  [0:31];
     (* ram_style = "distributed" *) logic [1:0]  PACKs_conf    [0:31];
     (* ram_style = "distributed" *) logic [31:0] PACKs_lns     [0:31]; //launch numbers
+    (* ram_style = "distributed" *) logic [11:0][5:0] PACKs_cnt[0:31]; //6bit cnt per lane, only if cnt is 0; lane is active
+    (* ram_style = "distributed" *) logic [22:0][7:0] PACKs_ret[0:31]; //8return addresses per PACK
     PACK_sts     PACKs_sts     [0:31];    //states: free / needs fetch / instr buffered
     logic [22:0] PACKs_PCs     [0:31];
     logic [1:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
@@ -908,6 +910,11 @@ module SAM (
                         endcase
                     end
                     3'b010: begin
+                        if (CONST_instr[28]) begin
+                            br_instr = 1'b1;
+                        end else begin
+                            cmp_instr = 1'b1;
+                        end
                     end
                 endcase
             end
@@ -926,9 +933,9 @@ module SAM (
     logic [0:0]  abs_efp;
     logic [0:0]  sat_01;
     logic [32:0] late_off [0:13];
-    logic [3:0] XMU_opcode;
-    logic [7:0] XMU_sh_base;
-    logic [0:0] XMU_efp, XMU_signed;
+    logic [3:0]  XMU_opcode;
+    logic [7:0]  XMU_sh_base;
+    logic [0:0]  XMU_efp, XMU_signed;
     always_ff @(posedge clk) begin : DECODER_JR
         zero_off    <= {dec_cexp, dec_int_sh, dec_int_op, dec_efp_op};
         late_off[0] <= {dec_sat_01, dec_abs_efp, dec_secret_code, dec_OPMODE3, dec_ALUMODE3, dec_OPMODE2, dec_int_mul,
@@ -943,6 +950,17 @@ module SAM (
         //ternary, like i abused ternary so much in my life. Also SIN/COS
         //share last 3bits which is nice.
         XMU_sh_base <= (CONST_instr[3:1] == 3'b100) ? 6'd21 : (CONST_instr[3:1] == 4'b111) ? KURV_CONF[23:16] : 8'd23;
+
+        //My branching encoding is cool, which is true for most of my things
+        //ill be honest. Essentially one opcode for CNT, which manipulates cnt
+        //for lanes, by inc/dec them, only lanes whos cnt is zero are taken
+        //seriosely, otherwise their wb is just ignored. And so there is
+        //basically a select for cnt for each lane, and if cond for that sel
+        //is true the encoded amount is added to them. For lanes where its
+        //false, nothing happens. And so from only that (and target bits)
+        //All those instructions can be created, just read the isa
+
+
         //So this is a really cool thing, this is basically a 13 DLY stages.
         //Just read it, no need for words.
         for (int k = 1; k < 14; k++) begin
@@ -1075,7 +1093,7 @@ module SAM (
     assign {XMUT_pack, XMUT_rd, XMUT_slot, XMUT_msk} = XMUT_tags[17];
 
     //=> SHTI (Showtime) <=//
-    //Showtime babyy, what a name tho
+    //Showtime babyy, what a name btw
     logic [31:0] GUCH_result [0:11];
     logic [31:0] XMUM_result [0:11];
     logic [11:0] cmp_tru;

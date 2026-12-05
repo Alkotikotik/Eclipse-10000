@@ -239,7 +239,7 @@ CNT select, amount, target    //counter += amount for the selected lanes, floor 
 10 : -1
 11 : -2
 
-BRJ    = CNT off|cmp_tru, +1, target    //if
+BRJ    = CNT off|cmp_tru, +1, target    //if, falls through on true
 INCCNT = CNT off, +2                    //loop entry
 BRL    = CNT on&cmp_tru, +2, next       //break
 CONT   = CNT on&cmp_tru, +1, next       //continue
