@@ -646,12 +646,14 @@ module SAM (
 
     //So here happens all cmp logic, and doesn't matter what happens next or
     //before or now, it just does its cmp thing and then frees the pack up
-    logic [0:0] ISS_cnt_inst, cnt_pend;
-    logic [5:0] cnt_val;
-    logic [6:0] cnt_sum [0:11];
-    logic [5:0] cnt_nxt [0:11];
+    logic  [0:0] ISS_cnt_inst, cnt_pend;
+    logic  [5:0] cnt_val;
+    logic  [6:0] cnt_sum [0:11];
+    logic  [5:0] cnt_nxt [0:11];
     assign ISS_cnt_inst = isINIT_valid & ~|ISS_hold & (ISS_instr[31:28] == 4'b1011);
     assign cnt_val = (ISS_instr[24:23] == 2'b00) ? 6'd2 : {{5{ISS_instr[24]}}, ISS_instr[24] ^ ISS_instr[23]};
+
+    //Sum up cnt with PACKs_cnt, and floor to zero if its below zero
     always_comb begin : CNT_FLOOR
         for (int i = 0; i < 12; i++) begin
             cnt_sum[i] = {1'b0, PACKs_cnt[PACK_ISS][i]} + {cnt_val[5], cnt_val};
@@ -659,12 +661,14 @@ module SAM (
         end
     end : CNT_FLOOR
 
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk) begin : CNT_UPD
         if (ISS_cnt_inst) begin
             cnt_pend <= 1'b0; //feels weird writing it here
             for (int i = 0; i < 12; i++) begin
-                unique case (ISS_instr[27:25])
-                    3'b000: PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
+                unique case (ISS_instr[27:25]) //idk why am i using unique case
+                    3'b000: begin
+                        PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
+                    end
                     3'b001: begin
                         if (PACKs_cnt[PACK_ISS][i] != 6'h0) begin
                             PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
@@ -689,7 +693,7 @@ module SAM (
                 endcase
             end
         end
-    end
+    end : CNT_UPD
 
     //=> CONST (Constant) <=//
     //Choose between consts or reg read
@@ -1043,14 +1047,15 @@ module SAM (
     //is atan(x), explained in the XMU-Ts comment somewhere. Essentially
     //solution is easy, send atan original ops on 12cycles delay so it arrives
     //just for the atan start.
-    logic [0:0]  DRN_new, DRN_act;
-    logic [31:0] DRN_a [0:11];
-    logic [2:0]  DRN_cnt;
-    logic [3:0]  DRN_opcode;
-    logic [7:0]  DRN_sh_base;
-    logic [23:0] DRN_tag;
+    logic  [0:0]  DRN_new, DRN_act;
+    logic  [31:0] DRN_a [0:11];
+    logic  [2:0]  DRN_cnt;
+    logic  [3:0]  DRN_opcode;
+    logic  [7:0]  DRN_sh_base;
+    logic  [23:0] DRN_tag;
     assign DRN_new = REG_fire & (REG_instr[31:29] == 3'b010) & (~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]));
     assign DRN_act = |DRN_cnt;
+
     always_ff @(posedge clk or negedge rst_n) begin : DRN_CNT
         if (!rst_n) begin
             DRN_cnt <= 3'd0;
@@ -1148,6 +1153,26 @@ module SAM (
     assign XMUT_fire = XMUT_fin[17];
     assign {XMUT_pack, XMUT_rd, XMUT_slot, XMUT_msk} = XMUT_tags[17];
 
+    //To prevent wb clashes i just set XMU_M latency = GUCH latency of wb, bc
+    //issuer issues 1 instr per cycle. I do it by just delaying XMU_Ms result
+    //by a to fit pad for GUCH, which is 11 stages or just carrying 32bits,
+    //aka ~384LUTs in SRLs. And that kinda kills the low-latency advantage of
+    //XMU_M, but that doesn't matter like whatsoever bc thats a whole
+    //philosophy of a gpu, hide latency by throughput. And thats why i've got
+    //shitton of pipeline stages, bc latency doesn't matter here. And i really
+    //do like it, im a huge fan of it. I don't say that i don't like CPUs tho,
+    //in fact I absolutely love them, unsure yet which one i like more between
+    //CPUs and GPUs.
+    logic [23:0] wb_tags [0:13];
+    logic [31:0][11:0] xmum_crry [0:10]; //just noticed that it spells x mum lmao
+
+    always_ff @(posedge clk) begin : BIG_CRRY
+        for (int i = 0; i < 14; i++) begin //tags in SRL for wb later
+
+        end
+
+    end : BIG_CRRY
+
     //=> SHTI (Showtime) <=//
     //Showtime babyy, what a name btw
     logic [31:0] GUCH_result [0:11];
@@ -1187,7 +1212,7 @@ module SAM (
                 .result(XMUM_result[lane])
             );
         end
-        for (lane = 0; lane < 2; lane++) begin //2 XMU_Ts per SAM; limited by BRAM reads(and LUTs)
+        for (lane = 0; lane < 2; lane++) begin //2 XMU_Ts per SAM; limited by BRAM reads, bc TBL has only 2 72bit reads per cycle
             XMU_T XMU_T(
                 .clk(clk),
 
