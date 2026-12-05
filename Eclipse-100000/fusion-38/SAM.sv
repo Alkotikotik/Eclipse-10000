@@ -430,6 +430,9 @@ module SAM (
                     //if issued its good
                 end
             end
+            if (wb_done[k]) begin //clear up after wb
+                PACKs_used[k][wb_dslot] <= 1'b0;
+            end
         end
     end : ISSUER
 
@@ -1163,15 +1166,53 @@ module SAM (
     //do like it, im a huge fan of it. I don't say that i don't like CPUs tho,
     //in fact I absolutely love them, unsure yet which one i like more between
     //CPUs and GPUs.
-    logic [23:0] wb_tags [0:13];
-    logic [31:0][11:0] xmum_crry [0:10]; //just noticed that it spells x mum lmao
+    logic [25:0] wb_tags [0:13];
+    logic [31:0] XMUM_CRRY [0:10][0:11]; //just noticed that it spells x mum lmao
+    logic [0:0]  REG_isGUCH, REG_isXMUM;
+    assign REG_isGUCH = (REG_instr[31:29] == 3'b000) | (REG_instr[31:29] == 3'b001) | (REG_instr[31:29] == 3'b100);
+    assign REG_isXMUM = (REG_instr[31:29] == 3'b010) & ~(~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]));
 
-    always_ff @(posedge clk) begin : BIG_CRRY
-        for (int i = 0; i < 14; i++) begin //tags in SRL for wb later
+    logic [0:0]  wb_fire, wb_xmum;
+    logic [4:0]  wb_pack;
+    logic [5:0]  wb_rd;
+    logic [11:0] wb_msk;
+    assign {wb_fire, wb_xmum, wb_pack, wb_rd} = wb_tags[13][25:13];
+    assign wb_msk = wb_tags[13][11:0];
 
+    logic [31:0] wb_done;
+    logic [0:0]  wb_dslot;
+
+    //Barrier between stages has been diffusing lately
+    always_ff @(posedge clk) begin : WB_CRRY
+        wb_tags[0] <= {REG_fire & (REG_isGUCH | REG_isXMUM), REG_isXMUM, REG_pack, REG_rd, REG_slot, REG_msk};
+        for (int i = 1; i < 14; i++) begin //tags in SRL for wb later
+            wb_tags[i] <= wb_tags[i - 1];
+        end
+        XMUM_CRRY[0] <= XMUM_result;
+        for (int i = 1; i < 11; i++) begin //SRLs too
+            XMUM_CRRY[i] <= XMUM_CRRY[i - 1];
         end
 
-    end : BIG_CRRY
+        for (int k = 0; k < 32; k++) begin
+            wb_done[k] <= wb_tags[11][25] & ~&wb_tags[11][18:13] & (wb_tags[11][23:19] == 5'(k));
+        end
+        wb_dslot <= wb_tags[11][12];
+
+        for (int i = 0; i < 3; i++) begin
+            RF_we[i]    <= wb_fire & (wb_rd[5:4] == 2'(i));
+            RF_waddr[i] <= {wb_pack, wb_rd[3:0]};
+        end
+        RF_wmsk <= wb_msk;
+        for (int i = 0; i < 12; i++) begin
+            for (int j = 0; j < 3; j++) begin
+                RF_wdata[i][j] <= wb_xmum ? XMUM_CRRY[10][i] : GUCH_result[i];
+            end
+        end
+        if (wb_fire & (wb_rd == 6'd61)) begin
+            PACKs_trus[wb_pack] <= cmp_tru;
+        end
+    end : WB_CRRY
+
 
     //=> SHTI (Showtime) <=//
     //Showtime babyy, what a name btw
