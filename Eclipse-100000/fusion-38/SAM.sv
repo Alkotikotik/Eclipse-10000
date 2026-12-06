@@ -335,8 +335,10 @@ module SAM (
     logic  [0:0]  PREISS_any;
     logic  [0:0]  XMUT_ph, XMUT_open, ATAN_open;
     logic  [17:0] XMUT_rsv;
-    assign iss_win = PREISS_winner & {32{ISS_free}};
-    assign issued  = PREISS_any & ISS_free;
+    logic  [19:0] WB_blkout;
+    logic  [0:0]  ISS_go;
+    assign iss_win = PREISS_winner & {32{ISS_go}};
+    assign issued  = PREISS_any & ISS_go;
 
     always_comb begin : PICKER
         isscomb = 6'b111111; //not found
@@ -363,7 +365,7 @@ module SAM (
         if (!rst_n) begin
             PREISS_winner <= 32'h0;
             PREISS_any    <= 1'b0;
-        end else if (~PREISS_any | ISS_free) begin
+        end else if (~PREISS_any | ISS_go) begin
             PREISS_winner <= winner;
             PREISS_any    <= |ready_mtrx;
         end else begin
@@ -409,6 +411,8 @@ module SAM (
             win_ATAN  = win_ATAN  | (PACKs_isATAN[k] & PREISS_winner[k]);
         end
     end : WIN_MUX
+
+    assign ISS_go = ISS_free & ~(WB_blkout[5'(win_conf)] & ~win_XMUT);
 
     logic  XMUT_iss, ATAN_iss;
     assign XMUT_iss = issued & win_XMUT;
@@ -1075,6 +1079,18 @@ module SAM (
             DRN_cnt <= DRN_new ? 3'd6 : DRN_act ? DRN_cnt - 3'd1 : 3'd0;
         end
     end : DRN_CNT
+
+    //So i fixed wb collision between XMU-M and GUCH, but XMU-T has the arctan
+    //loop and every other op too. So solution is kinda simple actually
+    //- blackout, 11cycles for regular op and 24 cycles for atan loop after firing, issuer simply can't
+    //issue, thats it, no collision
+    always_ff @(posedge clk or negedge rst_n) begin : BLKOUT
+        if (!rst_n) begin
+            WB_blkout <= 20'h0;
+        end else begin
+            WB_blkout <= {1'b0, WB_blkout[19:1]} | {DRN_new & (REG_instr[4:1] == 4'b0101), 12'h0, DRN_new & (REG_instr[4:1] != 4'b0101), 6'h0};
+        end
+    end : BLKOUT
 
     always_ff @(posedge clk) begin : DRN
         for (int i = 0; i < 10; i++) begin
