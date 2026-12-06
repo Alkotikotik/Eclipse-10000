@@ -94,6 +94,7 @@ module SAM (
     logic [1:0]  PACKs_blk     [0:31]; //2 per pack, whether instr was loaded or blocked
     logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
     logic [11:0] PACKs_trus    [0:31];
+    logic [1:0]  PACKs_cnfq    [0:31];
     logic [31:0] PACKs_isXMUT, PACKs_isATAN;
 
     logic [31:0] needs_slot;
@@ -262,6 +263,10 @@ module SAM (
         (FILL_ra[5:4] == FILL_rc[5:4]) & ~&FILL_ra[5:4],
         (FILL_rb[5:4] == FILL_rc[5:4]) & ~&FILL_rb[5:4]
     };
+    logic [1:0] FILL_conf;
+    logic [0:0] FILL_isXMUT;
+    assign FILL_conf   = {&coll, |coll & ~&coll};
+    assign FILL_isXMUT = (FILL_instr[31:29] == 3'b010) & (~FILL_instr[4] | (FILL_instr[3] & ~FILL_instr[1]));
     logic [4:0] PACK_nxt;
     logic [0:0] PC_live;
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
@@ -306,6 +311,7 @@ module SAM (
             PACKs_waitrc[FILL_pack] <= FILL_rc;
             PACKs_conf  [FILL_pack] <= {&coll, |coll & ~&coll};
             PACKs_blk   [FILL_pack] <= blk_comb;
+            PACKs_cnfq  [FILL_pack] <= FILL_conf;
 
             //Only slot 63 discards, ~&[5:4] trick doesn't work bc of uniforms.
             needs_slot[FILL_pack] <= ~&FILL_rd;
@@ -335,15 +341,15 @@ module SAM (
     logic  [0:0]  PREISS_any;
     logic  [0:0]  XMUT_ph, XMUT_open, ATAN_open;
     logic  [17:0] XMUT_rsv;
-    logic  [19:0] WB_blkout;
-    logic  [0:0]  ISS_go;
-    assign iss_win = PREISS_winner & {32{ISS_go}};
-    assign issued  = PREISS_any & ISS_go;
+    logic  [17:0] WB_blkout;
+    logic  [31:0] PACKs_bout;
+    assign iss_win = PREISS_winner & {32{ISS_free}};
+    assign issued  = PREISS_any & ISS_free;
 
     always_comb begin : PICKER
         isscomb = 6'b111111; //not found
         for (int k = 0; k < 32; k++) begin //check is PACK is ready for each PACK
-            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == WAITING & (~needs_slot[k] | ~&PACKs_used[k]) & ~PREISS_winner[k] & (~PACKs_isXMUT[k] | (PACKs_isATAN[k] ? ATAN_open : XMUT_open));
+            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == WAITING & (~needs_slot[k] | ~&PACKs_used[k]) & ~PREISS_winner[k] & ~PACKs_bout[k] & (~PACKs_isXMUT[k] | (PACKs_isATAN[k] ? ATAN_open : XMUT_open));
         end
         for (int i = 0; i < 32; i++) begin
             any = 1'b1; //for each matrix check if its free and whether its oldest for everyone else.
@@ -365,12 +371,12 @@ module SAM (
         if (!rst_n) begin
             PREISS_winner <= 32'h0;
             PREISS_any    <= 1'b0;
-        end else if (~PREISS_any | ISS_go) begin
+        end else if (~PREISS_any | ISS_free) begin
             PREISS_winner <= winner;
             PREISS_any    <= |ready_mtrx;
         end else begin
-            PREISS_winner <= PREISS_winner & ~PACKs_isXMUT;
-            PREISS_any    <= |(PREISS_winner & ~PACKs_isXMUT);
+            PREISS_winner <= PREISS_winner & ~PACKs_isXMUT & ~PACKs_bout;
+            PREISS_any    <= |(PREISS_winner & ~PACKs_isXMUT & ~PACKs_bout);
         end
     end : PREISS
 
@@ -411,8 +417,6 @@ module SAM (
             win_ATAN  = win_ATAN  | (PACKs_isATAN[k] & PREISS_winner[k]);
         end
     end : WIN_MUX
-
-    assign ISS_go = ISS_free & ~(WB_blkout[5'(win_conf)] & ~win_XMUT);
 
     logic  XMUT_iss, ATAN_iss;
     assign XMUT_iss = issued & win_XMUT;
@@ -1086,11 +1090,21 @@ module SAM (
     //issue, thats it, no collision
     always_ff @(posedge clk or negedge rst_n) begin : BLKOUT
         if (!rst_n) begin
-            WB_blkout <= 20'h0;
+            WB_blkout <= 18'h0;
         end else begin
-            WB_blkout <= {1'b0, WB_blkout[19:1]} | {DRN_new & (REG_instr[4:1] == 4'b0101), 12'h0, DRN_new & (REG_instr[4:1] != 4'b0101), 6'h0};
+            WB_blkout <= {1'b0, WB_blkout[17:1]} | {DRN_new & (REG_instr[4:1] == 4'b0101), 12'h0, DRN_new & (REG_instr[4:1] != 4'b0101), 4'h0};
         end
     end : BLKOUT
+
+    always_ff @(posedge clk or negedge rst_n) begin : BOUT
+        if (!rst_n) begin
+            PACKs_bout <= 32'h0;
+        end else begin
+            for (int k = 0; k < 32; k++) begin
+                PACKs_bout[k] <= (FILL_valid & (FILL_pack == 5'(k))) ? ~FILL_isXMUT & WB_blkout[5'(FILL_conf)] : ~PACKs_isXMUT[k] & WB_blkout[5'(PACKs_cnfq[k])];
+            end
+        end
+    end : BOUT
 
     always_ff @(posedge clk) begin : DRN
         for (int i = 0; i < 10; i++) begin
