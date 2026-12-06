@@ -111,6 +111,10 @@ module SAM (
     logic  ALU_cmp, ALU_rb, ALU_rc;
     assign ALU_cmp =  alu_op[5:3] == 3'b100;
     assign ALU_rb  = (alu_op[5:3] == 3'b000) | (alu_op[5:2] == 4'b0010) | ALU_cmp;
+
+    logic  cmp_op, cnt_tru;
+    assign cmp_op  = (MM_instr[31:29] == 3'b100) & ((MM_instr[4:2] == 3'b000) | ((MM_instr[4:2] == 3'b100) & ALU_cmp));
+    assign cnt_tru = (MM_instr[31:28] == 4'b1011) & (MM_instr[27:26] == 2'b01);
     assign ALU_rc  = ((alu_op[5:3] == 3'b001) & |alu_op[1:0]) | (alu_op[5:3] == 3'b010);
 
     //So it was pretty bad just now, but I realized that my ISA kinda sucked,
@@ -184,8 +188,10 @@ module SAM (
     end : REG_MUX
 
     //6'd63 means discard. And yeah thats pretty clean if you ask me
-    assign instr_rd = rd_is_rc ? MM_instr[10:5]  : rd_used ? MM_instr[28:23] : 6'd63;
-    assign instr_ra = ra_used  ? MM_instr[22:17] : 6'd63;//? MM_instr[22:17] : 6'd63;
+    //6'd61 is 1/255 least useful imo, and its to indicate that cmp_tru should
+    //be written. In rarest cases it can clash, but shouldn't happen too often
+    assign instr_rd = rd_is_rc ? MM_instr[10:5]  : rd_used ? MM_instr[28:23] : cmp_op ? 6'd61 : 6'd63;
+    assign instr_ra = ra_used  ? MM_instr[22:17] : cnt_tru ? 6'd61 : 6'd63;//? MM_instr[22:17] : 6'd63;
     assign instr_rb = rb_is_rd ? MM_instr[28:23] : rb_used ? MM_instr[16:11] : 6'd63;
     assign instr_rc = rc_is_ra ? MM_instr[22:17] : rc_used ? MM_instr[10:5]  : 6'd63;
 
@@ -432,6 +438,9 @@ module SAM (
             end
             if (wb_done[k]) begin //clear up after wb
                 PACKs_used[k][wb_dslot] <= 1'b0;
+            end
+            if (XMUT_done[k]) begin
+                PACKs_used[k][XMUT_dslot] <= 1'b0;
             end
         end
     end : ISSUER
@@ -1179,8 +1188,8 @@ module SAM (
     assign {wb_fire, wb_xmum, wb_pack, wb_rd} = wb_tags[13][25:13];
     assign wb_msk = wb_tags[13][11:0];
 
-    logic [31:0] wb_done;
-    logic [0:0]  wb_dslot;
+    logic [31:0] wb_done, XMUT_done;
+    logic [0:0]  wb_dslot, XMUT_dslot;
 
     //Barrier between stages has been diffusing lately
     always_ff @(posedge clk) begin : WB_CRRY
@@ -1194,20 +1203,23 @@ module SAM (
         end
 
         for (int k = 0; k < 32; k++) begin
-            wb_done[k] <= wb_tags[11][25] & ~&wb_tags[11][18:13] & (wb_tags[11][23:19] == 5'(k));
+            wb_done[k]   <= wb_tags[11][25] & ~&wb_tags[11][18:13] & (wb_tags[11][23:19] == 5'(k));
+            XMUT_done[k] <= XMUT_fin[15] & ~&XMUT_tags[15][18:13] & (XMUT_tags[15][23:19] == 5'(k));
         end
-        wb_dslot <= wb_tags[11][12];
+        wb_dslot   <= wb_tags[11][12];
+        XMUT_dslot <= XMUT_tags[15][12];
 
         for (int i = 0; i < 3; i++) begin
-            RF_we[i]    <= wb_fire & (wb_rd[5:4] == 2'(i));
-            RF_waddr[i] <= {wb_pack, wb_rd[3:0]};
+            RF_we[i]    <= XMUT_fire ? (XMUT_rd[5:4] == 2'(i)) : wb_fire & (wb_rd[5:4] == 2'(i));
+            RF_waddr[i] <= XMUT_fire ? {XMUT_pack, XMUT_rd[3:0]} : {wb_pack, wb_rd[3:0]};
         end
-        RF_wmsk <= wb_msk;
+        RF_wmsk <= XMUT_fire ? XMUT_msk : wb_msk;
         for (int i = 0; i < 12; i++) begin
             for (int j = 0; j < 3; j++) begin
-                RF_wdata[i][j] <= wb_xmum ? XMUM_CRRY[10][i] : GUCH_result[i];
+                RF_wdata[i][j] <= XMUT_fire ? DRN_res[i] : wb_xmum ? XMUM_CRRY[10][i] : GUCH_result[i];
             end
         end
+        //again - 61th register indicated cmp op
         if (wb_fire & (wb_rd == 6'd61)) begin
             PACKs_trus[wb_pack] <= cmp_tru;
         end
