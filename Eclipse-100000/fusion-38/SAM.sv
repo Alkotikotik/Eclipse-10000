@@ -196,23 +196,26 @@ module SAM (
     assign instr_rb = rb_is_rd ? MM_instr[28:23] : rb_used ? MM_instr[16:11] : 6'd63;
     assign instr_rc = rc_is_ra ? MM_instr[22:17] : rc_used ? MM_instr[10:5]  : 6'd63;
 
-    logic [5:0]  lch_comb, PACK_lch;
-    logic [31:0] LCH_hot;
+    logic [5:0]  PACK_lch;
+    logic [31:0] LCH_hot, LCH_free;
     logic [22:0] LCH_pc;
     logic [31:0] LCH_ln;
     logic [11:0] LCH_mask;
     always_comb begin : FIND_LCH
-        lch_comb = 6'b111111; //not found
+        LCH_free = 32'h0; //not found
         if (new_lch) begin
             for (int i = 31; i >= 0; i--) begin //lowest first
-                if ((PACKs_sts[i] == FREE) & ~LCH_hot[i]) begin
-                    lch_comb = 6'(i);
-                end
+                LCH_free[i] = (PACKs_sts[i] == FREE) & ~LCH_hot[i];
             end
         end
     end : FIND_LCH
-    assign lch_awck = ~&lch_comb;
-    always_ff @(posedge clk) PACK_lch <= lch_comb; //always wanted to do one always_ff liner
+    assign lch_awck = |LCH_free;
+    always_comb begin : LCH_ENC
+        PACK_lch = 6'h3F;
+        for (int k = 0; k < 32; k++) begin
+            PACK_lch = PACK_lch & (LCH_hot[k] ? 6'(k) : 6'h3F);
+        end
+    end : LCH_ENC
     always_ff @(posedge clk or negedge rst_n) begin : LCH_DEC
         if (!rst_n) begin
             LCH_hot <= 32'h0;
@@ -223,9 +226,7 @@ module SAM (
             //32 PACKs at ones using a loop, and since only one bit is true
             //It works. Kinda hard to explain, main purpose is reduce fanout
             //and save luts(this one saves 900 holy shit).
-            for (int k = 0; k < 32; k++) begin
-                LCH_hot[k] <= lch_comb == 6'(k);
-            end
+            LCH_hot <= LCH_free & (~LCH_free + 32'h1);
         end
     end : LCH_DEC
 
@@ -342,14 +343,16 @@ module SAM (
     logic  [0:0]  XMUT_ph, XMUT_open, ATAN_open;
     logic  [17:0] XMUT_rsv;
     logic  [17:0] WB_blkout;
-    logic  [31:0] PACKs_bout;
+    logic  [31:0] PACKs_blkout;
+    logic  [31:0] PACKs_rdy, rdy_nxt, rdy_fill, blkout_nxt;
+    logic  [1:0]  rdy_used [0:31];
     assign iss_win = PREISS_winner & {32{ISS_free}};
     assign issued  = PREISS_any & ISS_free;
 
     always_comb begin : PICKER
         isscomb = 6'b111111; //not found
         for (int k = 0; k < 32; k++) begin //check is PACK is ready for each PACK
-            ready_mtrx[k] = ~|(PACKs_blk[k] & PACKs_used[k]) & PACKs_sts[k] == WAITING & (~needs_slot[k] | ~&PACKs_used[k]) & ~PREISS_winner[k] & ~PACKs_bout[k] & (~PACKs_isXMUT[k] | (PACKs_isATAN[k] ? ATAN_open : XMUT_open));
+            ready_mtrx[k] = PACKs_rdy[k] & ~PREISS_winner[k] & (~PACKs_isXMUT[k] | (PACKs_isATAN[k] ? ATAN_open : XMUT_open));
         end
         for (int i = 0; i < 32; i++) begin
             any = 1'b1; //for each matrix check if its free and whether its oldest for everyone else.
@@ -375,8 +378,8 @@ module SAM (
             PREISS_winner <= winner;
             PREISS_any    <= |ready_mtrx;
         end else begin
-            PREISS_winner <= PREISS_winner & ~PACKs_isXMUT & ~PACKs_bout;
-            PREISS_any    <= |(PREISS_winner & ~PACKs_isXMUT & ~PACKs_bout);
+            PREISS_winner <= PREISS_winner & ~PACKs_isXMUT & ~PACKs_blkout;
+            PREISS_any    <= |(PREISS_winner & ~PACKs_isXMUT & ~PACKs_blkout);
         end
     end : PREISS
 
@@ -1096,15 +1099,48 @@ module SAM (
         end
     end : BLKOUT
 
-    always_ff @(posedge clk or negedge rst_n) begin : BOUT
+    always_ff @(posedge clk or negedge rst_n) begin : PACK_BLKOUT
         if (!rst_n) begin
-            PACKs_bout <= 32'h0;
+            PACKs_blkout <= 32'h0;
         end else begin
-            for (int k = 0; k < 32; k++) begin
-                PACKs_bout[k] <= (FILL_valid & (FILL_pack == 5'(k))) ? ~FILL_isXMUT & WB_blkout[5'(FILL_conf)] : ~PACKs_isXMUT[k] & WB_blkout[5'(PACKs_cnfq[k])];
-            end
+            PACKs_blkout <= blkout_nxt;
         end
-    end : BOUT
+    end : PACK_BLKOUT
+
+    //thats a precomp for rdy matrix
+        always_comb begin : RDY_COMB
+        for (int k = 0; k < 32; k++) begin
+            rdy_fill[k]   = FILL_valid & (FILL_pack == 5'(k));
+
+            blkout_nxt[k] = rdy_fill[k] ? ~FILL_isXMUT      & WB_blkout[5'(FILL_conf)]
+                                        : ~PACKs_isXMUT[k]  & WB_blkout[5'(PACKs_cnfq[k])];
+
+            for (int j = 0; j < 2; j++) begin
+                rdy_used[k][j] = ~((wb_done[k]         & (wb_dslot   == 1'(j)))
+                                    |(XMUT_done [k]    & (XMUT_dslot == 1'(j))))
+                                    &(PACKs_used[k][j] | (iss_win[k] & needs_slot[k] & (PACKs_used[k][0] == 1'(j))));
+            end
+            rdy_nxt[k] = ~iss_win[k]
+                            & (rdy_fill  [k] | (~LCH_hot[k] & (PACKs_sts[k] == WAITING)))
+                            &~|((rdy_fill[k] ? blk_comb   : PACKs_blk[k])  & rdy_used[k])
+                            &~((rdy_fill[k]  ? ~&FILL_rd  : needs_slot[k]) & &rdy_used[k])
+                            &~blkout_nxt[k];
+            //okay im done aligning ts
+        end
+    end : RDY_COMB
+
+    always_ff @(posedge clk or negedge rst_n) begin : RDY_PRE
+        if (!rst_n) PACKs_rdy <= '0;
+        else        PACKs_rdy <= rdy_nxt;
+    end : RDY_PRE
+
+    always_ff @(posedge clk or negedge rst_n) begin : RDY_PRE
+        if (!rst_n) begin
+            PACKs_rdy <= 32'h0;
+        end else begin
+            PACKs_rdy <= rdy_nxt;
+        end
+    end : RDY_PRE
 
     always_ff @(posedge clk) begin : DRN
         for (int i = 0; i < 10; i++) begin
