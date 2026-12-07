@@ -66,7 +66,8 @@ module SAM (
     typedef enum logic [1:0] {
         FREE, //no kernel on the PACK, aka its free
         HUNGRY, //There is kernel, and it needs next instr
-        WAITING //PACK stores decoded instruction, but not neccessary ready, it can still be blocked by deps or XMU-T gating stuff
+        WAITING, //PACK stores decoded instruction, but not neccessary ready, it can still be blocked by deps or XMU-T gating stuff
+        RSVNG
     } PACK_sts;
 
     //So in SIMT PACKs can issue instruction even if previos issue of that
@@ -86,7 +87,7 @@ module SAM (
     (* ram_style = "distributed" *) logic [1:0]  PACKs_conf    [0:31];
     (* ram_style = "distributed" *) logic [31:0] PACKs_lns     [0:31]; //launch numbers
     (* ram_style = "distributed" *) logic [11:0][5:0] PACKs_cnt[0:31]; //6bit cnt per lane, only if cnt is 0; lane is active
-    (* ram_style = "distributed" *) logic [7:0][22:0] PACKs_ret[0:31]; //8return addresses per PACK
+    (* ram_style = "distributed" *) logic [22:0] PACKs_ret [0:255]; //8return addresses per PACK
     PACK_sts     PACKs_sts     [0:31];    //states: free / needs fetch / instr buffered
     logic [22:0] PACKs_PCs     [0:31];
     logic [1:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
@@ -95,11 +96,14 @@ module SAM (
     logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
     logic [11:0] PACKs_trus    [0:31];
     logic [1:0]  PACKs_cnfq    [0:31];
-    logic [31:0] PACKs_isXMUT, PACKs_isATAN;
+    logic [31:0] PACKs_isXMUT, PACKs_isATAN, PACKs_isCF;
 
     logic [31:0] needs_slot;
     logic [1:0]  ISS_hold;
     logic [0:0]  ISS_free;
+    logic [31:0] ISS_hot;
+    logic [0:0]  cf_res, cf_wr, cf_end;
+    logic [22:0] cf_pc;
 
     //just a big mux on operands, every flag i could possibly need(for now)
     logic [5:0] instr_rd, instr_ra, instr_rb, instr_rc;
@@ -110,8 +114,8 @@ module SAM (
     assign alu_op = MM_instr[10:5];
 
     logic  ALU_cmp, ALU_rb, ALU_rc;
-    assign ALU_cmp =  alu_op[5:3] == 3'b100;
-    assign ALU_rb  = (alu_op[5:3] == 3'b000) | (alu_op[5:2] == 4'b0010) | ALU_cmp;
+    assign ALU_cmp =  alu_op[5] & ~alu_op[3];
+    assign ALU_rb  = (alu_op[5:3] == 3'b000) | (alu_op[5:2] == 4'b0010) | (alu_op[5:3] == 3'b100);
 
     logic  cmp_op, cnt_tru;
     assign cmp_op  = (MM_instr[31:29] == 3'b100) & ((MM_instr[4:2] == 3'b000) | ((MM_instr[4:2] == 3'b100) & ALU_cmp));
@@ -246,14 +250,18 @@ module SAM (
     logic  [22:0] FILL_pc;
     logic  [31:0] FILL_instr;
     logic  [1:0] blk_comb;
+    logic  [0:0] FILL_isEND;
+    assign FILL_isEND = FILL_instr[31:26] == 6'b101011;
     assign blk_comb[0] =(
-         (FILL_rds[0] == FILL_rd)
+         FILL_isEND
+        |(FILL_rds[0] == FILL_rd)
         |(FILL_rds[0] == FILL_ra)
         |(FILL_rds[0] == FILL_rb)
         |(FILL_rds[0] == FILL_rc)
     );
     assign blk_comb[1] =(
-         (FILL_rds[1] == FILL_rd)
+         FILL_isEND
+        |(FILL_rds[1] == FILL_rd)
         |(FILL_rds[1] == FILL_ra)
         |(FILL_rds[1] == FILL_rb)
         |(FILL_rds[1] == FILL_rc)
@@ -293,7 +301,7 @@ module SAM (
                 PACK_cnt <= PACK_nxt;
                 PC <= PACKs_PCs[PACK_nxt];
                 PACK_PC <= PACK_nxt;
-                PC_live <= PACKs_sts[PACK_nxt] != FREE;
+                PC_live <= (PACKs_sts[PACK_nxt] == HUNGRY) | ((PACKs_sts[PACK_nxt] == WAITING) & ~PACKs_isCF[PACK_nxt]);
                 if (PC_live & (PACKs_sts[PACK_cnt] == HUNGRY)) begin //needs fetch state
                     acc_instr <= 1'b1;
                 end
@@ -318,10 +326,17 @@ module SAM (
             needs_slot[FILL_pack] <= ~&FILL_rd;
             PACKs_isXMUT[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (~FILL_instr[4] | (FILL_instr[3] & ~FILL_instr[1]));
             PACKs_isATAN[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (FILL_instr[4:1] == 4'b0101);
+            PACKs_isCF  [FILL_pack] <= FILL_instr[31:29] == 3'b101;
+            if (FILL_instr[31:26] == 6'b101001) begin
+                PACKs_ret[{FILL_pack, FILL_instr[25:23]}] <= FILL_pc;
+            end
         end
         for (int k = 0; k < 32; k++) begin
             if (LCH_hot[k]) begin
                 PACKs_PCs[k] <= LCH_pc;
+            end
+            if (cf_wr & ISS_hot[k]) begin
+                PACKs_PCs[k] <= cf_pc;
             end
         end
     end : FILLER
@@ -500,11 +515,13 @@ module SAM (
         end else begin
             for (int k = 0; k < 32; k++) begin
                 if (iss_win[k]) begin
-                    PACKs_sts[k] <= HUNGRY;
+                    PACKs_sts[k] <= PACKs_isCF[k] ? RSVNG : HUNGRY;
                 end else if (FILL_valid & (FILL_pack == 5'(k))) begin
                     PACKs_sts[k] <= WAITING;
                 end else if (LCH_hot[k]) begin
                     PACKs_sts[k] <= HUNGRY;
+                end else if (cf_res & ISS_hot[k]) begin
+                    PACKs_sts[k] <= cf_end ? FREE : HUNGRY;
                 end
             end
         end
@@ -520,6 +537,7 @@ module SAM (
     always_ff @(posedge clk) begin : ISS_CRRY
         if (issued) begin
             PACK_ISS  <= isscomb[4:0];
+            ISS_hot   <= PREISS_winner;
             ISS_a     <= win_a;
             ISS_b     <= win_b;
             ISS_c     <= win_c;
@@ -637,6 +655,7 @@ module SAM (
     //is it. GUCH_ID is just loop's i and PACK_ID is isscomb.
     logic [0:0]  INIT_isGUCH_IDa, INIT_isGUCH_IDb, INIT_isGUCH_IDc;
     logic [0:0]  INIT_isPACK_IDa, INIT_isPACK_IDb, INIT_isPACK_IDc;
+    logic [0:0]  INIT_isIMMb;
     logic [0:0]  INIT_efp, INIT_fire, INIT_slot;
     logic [4:0]  INIT_pack;
     logic [5:0]  INIT_rd;
@@ -657,12 +676,13 @@ module SAM (
         INIT_isPACK_IDa <= (ISS_a == 6'd62) & ~ISS_efp;
         INIT_isPACK_IDb <= (ISS_b == 6'd62) & ~ISS_efp;
         INIT_isPACK_IDc <= (ISS_c == 6'd62) & ~ISS_efp;
+        INIT_isIMMb     <= (ISS_instr[31:29] == 3'b100) & (ISS_instr[4:2] == 3'b100) & (ISS_instr[10:8] == 3'b110);
 
         INIT_efp   <= ISS_efp;
         INIT_fire  <= isINIT_valid & ~|ISS_hold; //can PACK fire, or is stall of some kind
         INIT_pack  <= PACK_ISS;
         INIT_instr <= ISS_instr;
-        INIT_msk   <= ISS_msk;
+        INIT_msk   <= cnt_on;
         INIT_rd    <= ISS_rd;
         INIT_slot  <= ISS_slot;
     end
@@ -673,6 +693,8 @@ module SAM (
     logic  [5:0] cnt_val;
     logic  [6:0] cnt_sum [0:11];
     logic  [5:0] cnt_nxt [0:11];
+    logic  [11:0] cnt_sel, cnt_on, cnt_aft;
+    logic  [0:0] cnt_jmp;
     assign ISS_cnt_inst = isINIT_valid & ~|ISS_hold & (ISS_instr[31:28] == 4'b1011);
     assign cnt_val = (ISS_instr[24:23] == 2'b00) ? 6'd2 : {{5{ISS_instr[24]}}, ISS_instr[24] ^ ISS_instr[23]};
 
@@ -684,36 +706,44 @@ module SAM (
         end
     end : CNT_FLOOR
 
+    always_comb begin : CNT_SELECT
+        for (int i = 0; i < 12; i++) begin
+            cnt_sel[i] = 1'b0;
+            unique case (ISS_instr[27:25]) //idk why am i using unique case
+                3'b000: cnt_sel[i] = 1'b1;
+                3'b001: cnt_sel[i] = PACKs_cnt[PACK_ISS][i] != 6'h0;
+                3'b010: cnt_sel[i] = PACKs_cnt[PACK_ISS][i] == 6'h0 & PACKs_trus[PACK_ISS][i];
+                3'b011: cnt_sel[i] = PACKs_cnt[PACK_ISS][i] != 6'h0 | PACKs_trus[PACK_ISS][i];
+                3'b100: cnt_sel[i] = PACKs_cnt[PACK_ISS][i] == 6'h1;
+                default: ;
+            endcase
+            cnt_sel[i] = cnt_sel[i] & ISS_msk[i];
+            cnt_on[i]  = ISS_msk[i] & (PACKs_cnt[PACK_ISS][i] == 6'h0);
+            cnt_aft[i] = ISS_msk[i] & ((cnt_sel[i] ? cnt_nxt[i] : PACKs_cnt[PACK_ISS][i]) == 6'h0);
+        end
+    end : CNT_SELECT
+    assign cnt_jmp = ~|cnt_aft;
+
+    assign cf_res = isINIT_valid & ~|ISS_hold & (ISS_instr[31:29] == 3'b101);
+    assign cf_end = cf_res & (ISS_instr[28:26] == 3'b011);
+    assign cf_wr  = cf_res & (ISS_instr[28] ? cnt_jmp : ~&ISS_instr[27:26]);
+    assign cf_pc  = (ISS_instr[28:26] == 3'b010) ? PACKs_ret[{PACK_ISS, ISS_instr[25:23]}] : ISS_instr[22:0];
+
+    initial begin
+        for (int k = 0; k < 32; k++) begin
+            PACKs_cnt[k] = '0;
+        end
+    end
+
     always_ff @(posedge clk) begin : CNT_UPD
         if (ISS_cnt_inst) begin
             cnt_pend <= 1'b0; //feels weird writing it here
-            for (int i = 0; i < 12; i++) begin
-                unique case (ISS_instr[27:25]) //idk why am i using unique case
-                    3'b000: begin
-                        PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
-                    end
-                    3'b001: begin
-                        if (PACKs_cnt[PACK_ISS][i] != 6'h0) begin
-                            PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
-                        end
-                    end
-                    3'b010: begin
-                        if (PACKs_cnt[PACK_ISS][i] == 6'h0 & PACKs_trus[PACK_ISS][i]) begin
-                            PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
-                        end
-                    end
-                    3'b011: begin
-                        if (PACKs_cnt[PACK_ISS][i] != 6'h0 | PACKs_trus[PACK_ISS][i]) begin
-                            PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
-                        end
-                    end
-                    3'b100: begin
-                        if (PACKs_cnt[PACK_ISS][i] == 6'h1) begin
-                            PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
-                        end
-                    end
-                    default: ;
-                endcase
+        end
+        for (int i = 0; i < 12; i++) begin
+            if (cf_end) begin
+                PACKs_cnt[PACK_ISS][i] <= 6'h0;
+            end else if (ISS_cnt_inst & cnt_sel[i]) begin
+                PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
             end
         end
     end : CNT_UPD
@@ -768,7 +798,7 @@ module SAM (
     logic [31:0] const_a, const_b, const_c;
     always_ff @(posedge clk) begin
         const_a <= UNIF[{INIT_efp, INIT_a[3:0]}] | (INIT_isPACK_IDa ? {27'h0, INIT_pack} : 32'h0);
-        const_b <= UNIF[{INIT_efp, INIT_b[3:0]}] | (INIT_isPACK_IDb ? {27'h0, INIT_pack} : 32'h0);
+        const_b <= UNIF[{INIT_efp, INIT_b[3:0]}] | (INIT_isPACK_IDb ? {27'h0, INIT_pack} : 32'h0) | (INIT_isIMMb ? {{18{INIT_instr[28]}}, INIT_instr[28:23], INIT_instr[16:11], INIT_instr[1:0]} : 32'h0);
         const_c <= UNIF[{INIT_efp, INIT_c[3:0]}] | (INIT_isPACK_IDc ? {27'h0, INIT_pack} : 32'h0);
     end
 
@@ -862,7 +892,6 @@ module SAM (
     logic [1:0] dec_secret_code;
     logic [0:0] dec_efp_op, dec_int_op, dec_int_mul, dec_signed, dec_neg_p, dec_neg_c;
     logic [0:0] dec_sh_shr, dec_sh_var, dec_abs_efp, dec_sat_01;
-    logic [0:0] br_instr, cmp_instr;
     //Alright so this little guy was a DECODER_JR previosely, but now im
     //realizing that its a DECODER_MJ. Just feels better to decode in
     //always_comb, additionally signals are avaliable straight away so its
@@ -886,8 +915,6 @@ module SAM (
         dec_OPMODE2     = 7'b0001100;
         dec_OPMODE3     = 7'b0010011;
         dec_ALUMODE3    = 4'b0000;
-        br_instr        = 1'b0;
-        cmp_instr       = 1'b0;
         unique case (CONST_instr[31:29])
             3'b000: begin //FMA
                 {dec_efp_op, dec_int_op} = 2'b10;
@@ -985,7 +1012,7 @@ module SAM (
                                 dec_OPMODE3 = 7'b0010000;
                                 dec_secret_code = CONST_instr[6:5];
                             end
-                            6'b100???: begin //ICMP
+                            6'b1?0???: begin //ICMP
                                 dec_int_sh   = 6'd24;
                                 dec_ALUMODE3 = 4'b0011;
                                 dec_signed  = CONST_instr[7];
@@ -994,13 +1021,6 @@ module SAM (
                         endcase
                     end
                 endcase
-            end
-            3'b101: begin
-                if (CONST_instr[28]) begin
-                    br_instr = 1'b1;
-                end else begin
-                    cmp_instr = 1'b1;
-                end
             end
         endcase
     end : DECODER_MJ
@@ -1132,14 +1152,6 @@ module SAM (
     always_ff @(posedge clk or negedge rst_n) begin : RDY_PRE
         if (!rst_n) PACKs_rdy <= '0;
         else        PACKs_rdy <= rdy_nxt;
-    end : RDY_PRE
-
-    always_ff @(posedge clk or negedge rst_n) begin : RDY_PRE
-        if (!rst_n) begin
-            PACKs_rdy <= 32'h0;
-        end else begin
-            PACKs_rdy <= rdy_nxt;
-        end
     end : RDY_PRE
 
     always_ff @(posedge clk) begin : DRN
