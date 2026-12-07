@@ -86,7 +86,7 @@ module SAM (
     (* ram_style = "distributed" *) logic [5:0]  PACKs_waitrc  [0:31];
     (* ram_style = "distributed" *) logic [1:0]  PACKs_conf    [0:31];
     (* ram_style = "distributed" *) logic [31:0] PACKs_lns     [0:31]; //launch numbers
-    (* ram_style = "distributed" *) logic [11:0][5:0] PACKs_cnt[0:31]; //6bit cnt per lane, only if cnt is 0; lane is active
+    logic [5:0]  cnt_rd [0:11]; //6bit cnt per lane, only if cnt is 0; lane is active
     (* ram_style = "distributed" *) logic [22:0] PACKs_ret [0:255]; //8return addresses per PACK
     PACK_sts     PACKs_sts     [0:31];    //states: free / needs fetch / instr buffered
     logic [22:0] PACKs_PCs     [0:31];
@@ -104,6 +104,11 @@ module SAM (
     logic [31:0] ISS_hot;
     logic [0:0]  cf_res, cf_wr, cf_end;
     logic [22:0] cf_pc;
+    logic [31:0] RSV_pcw, RSV_stw;
+    logic [0:0]  RSV_end;
+    logic [22:0] RSV_pc;
+    logic [11:0] cnt_sel, cnt_on, cnt_aft;
+    logic [0:0]  cnt_jmp;
 
     //just a big mux on operands, every flag i could possibly need(for now)
     logic [5:0] instr_rd, instr_ra, instr_rb, instr_rc;
@@ -335,8 +340,8 @@ module SAM (
             if (LCH_hot[k]) begin
                 PACKs_PCs[k] <= LCH_pc;
             end
-            if (cf_wr & ISS_hot[k]) begin
-                PACKs_PCs[k] <= cf_pc;
+            if (RSV_pcw[k]) begin
+                PACKs_PCs[k] <= RSV_pc;
             end
         end
     end : FILLER
@@ -520,8 +525,8 @@ module SAM (
                     PACKs_sts[k] <= WAITING;
                 end else if (LCH_hot[k]) begin
                     PACKs_sts[k] <= HUNGRY;
-                end else if (cf_res & ISS_hot[k]) begin
-                    PACKs_sts[k] <= cf_end ? FREE : HUNGRY;
+                end else if (RSV_stw[k]) begin
+                    PACKs_sts[k] <= RSV_end ? FREE : HUNGRY;
                 end
             end
         end
@@ -693,15 +698,13 @@ module SAM (
     logic  [5:0] cnt_val;
     logic  [6:0] cnt_sum [0:11];
     logic  [5:0] cnt_nxt [0:11];
-    logic  [11:0] cnt_sel, cnt_on, cnt_aft;
-    logic  [0:0] cnt_jmp;
     assign ISS_cnt_inst = isINIT_valid & ~|ISS_hold & (ISS_instr[31:28] == 4'b1011);
     assign cnt_val = (ISS_instr[24:23] == 2'b00) ? 6'd2 : {{5{ISS_instr[24]}}, ISS_instr[24] ^ ISS_instr[23]};
 
     //Sum up cnt with PACKs_cnt, and floor to zero if its below zero
     always_comb begin : CNT_FLOOR
         for (int i = 0; i < 12; i++) begin
-            cnt_sum[i] = {1'b0, PACKs_cnt[PACK_ISS][i]} + {cnt_val[5], cnt_val};
+            cnt_sum[i] = {1'b0, cnt_rd[i]} + {cnt_val[5], cnt_val};
             cnt_nxt[i] = (cnt_val[5] & cnt_sum[i][6]) ? 6'h0 : cnt_sum[i][5:0];
         end
     end : CNT_FLOOR
@@ -711,15 +714,15 @@ module SAM (
             cnt_sel[i] = 1'b0;
             unique case (ISS_instr[27:25]) //idk why am i using unique case
                 3'b000: cnt_sel[i] = 1'b1;
-                3'b001: cnt_sel[i] = PACKs_cnt[PACK_ISS][i] != 6'h0;
-                3'b010: cnt_sel[i] = PACKs_cnt[PACK_ISS][i] == 6'h0 & PACKs_trus[PACK_ISS][i];
-                3'b011: cnt_sel[i] = PACKs_cnt[PACK_ISS][i] != 6'h0 | PACKs_trus[PACK_ISS][i];
-                3'b100: cnt_sel[i] = PACKs_cnt[PACK_ISS][i] == 6'h1;
+                3'b001: cnt_sel[i] = cnt_rd[i] != 6'h0;
+                3'b010: cnt_sel[i] = cnt_rd[i] == 6'h0 & PACKs_trus[PACK_ISS][i];
+                3'b011: cnt_sel[i] = cnt_rd[i] != 6'h0 | PACKs_trus[PACK_ISS][i];
+                3'b100: cnt_sel[i] = cnt_rd[i] == 6'h1;
                 default: ;
             endcase
             cnt_sel[i] = cnt_sel[i] & ISS_msk[i];
-            cnt_on[i]  = ISS_msk[i] & (PACKs_cnt[PACK_ISS][i] == 6'h0);
-            cnt_aft[i] = ISS_msk[i] & ((cnt_sel[i] ? cnt_nxt[i] : PACKs_cnt[PACK_ISS][i]) == 6'h0);
+            cnt_on[i]  = ISS_msk[i] & (cnt_rd[i] == 6'h0);
+            cnt_aft[i] = ISS_msk[i] & (cnt_sel[i] ? ISS_instr[24] & ~|cnt_rd[i][5:2] & (ISS_instr[23] ? ~&cnt_rd[i][1:0] : ~cnt_rd[i][1]) : (cnt_rd[i] == 6'h0));
         end
     end : CNT_SELECT
     assign cnt_jmp = ~|cnt_aft;
@@ -729,24 +732,40 @@ module SAM (
     assign cf_wr  = cf_res & (ISS_instr[28] ? cnt_jmp : ~&ISS_instr[27:26]);
     assign cf_pc  = (ISS_instr[28:26] == 3'b010) ? PACKs_ret[{PACK_ISS, ISS_instr[25:23]}] : ISS_instr[22:0];
 
-    initial begin
-        for (int k = 0; k < 32; k++) begin
-            PACKs_cnt[k] = '0;
+    always_ff @(posedge clk or negedge rst_n) begin : RSV_CRRY
+        if (!rst_n) begin
+            RSV_pcw <= 32'h0;
+            RSV_stw <= 32'h0;
+        end else begin
+            RSV_pcw <= ISS_hot & {32{cf_wr}};
+            RSV_stw <= ISS_hot & {32{cf_res}};
+            RSV_end <= cf_end;
+            RSV_pc  <= cf_pc;
         end
-    end
+    end : RSV_CRRY
 
     always_ff @(posedge clk) begin : CNT_UPD
         if (ISS_cnt_inst) begin
             cnt_pend <= 1'b0; //feels weird writing it here
         end
-        for (int i = 0; i < 12; i++) begin
-            if (cf_end) begin
-                PACKs_cnt[PACK_ISS][i] <= 6'h0;
-            end else if (ISS_cnt_inst & cnt_sel[i]) begin
-                PACKs_cnt[PACK_ISS][i] <= cnt_nxt[i];
-            end
-        end
     end : CNT_UPD
+
+    generate
+        for (lane = 0; lane < 12; lane++) begin : CNT_LN
+            (* ram_style = "distributed" *) logic [5:0] PACKs_cnt [0:31];
+            initial begin
+                for (int k = 0; k < 32; k++) begin
+                    PACKs_cnt[k] = 6'h0;
+                end
+            end
+            always_ff @(posedge clk) begin : CNT_WR
+                if (cf_end | (ISS_cnt_inst & cnt_sel[lane])) begin
+                    PACKs_cnt[PACK_ISS] <= cf_end ? 6'h0 : cnt_nxt[lane];
+                end
+            end : CNT_WR
+            assign cnt_rd[lane] = PACKs_cnt[PACK_ISS];
+        end : CNT_LN
+    endgenerate
 
     //=> CONST (Constant) <=//
     //Choose between consts or reg read
