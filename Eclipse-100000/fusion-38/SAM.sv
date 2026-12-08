@@ -54,10 +54,10 @@ module SAM (
                 (* ram_style = "block" *) logic [31:0] mem [0:511];
                 always_ff @(posedge clk) begin : W_R //world record
                     if (RF_we[bank] & RF_wmsk[lane]) begin
-                        mem[RF_waddr[bank]] <= RF_wdata[lane][bank]; //write
+                        mem[RF_waddr[bank]] <= RF_wdata[lane][bank];
                     end
-                    PACK_regs[lane][bank] <= mem[RF_raddr[bank]]; //read
-                    PACK_rdata[lane][bank] <= PACK_regs[lane][bank];
+                    PACK_regs [lane][bank]  <= mem[RF_raddr[bank]];
+                    PACK_rdata[lane][bank]  <= PACK_regs[lane][bank];
                 end : W_R
             end : BANK
         end : LANE
