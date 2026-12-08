@@ -115,7 +115,7 @@ module SAM (
     logic [0:0] FMA_instr, IFMA_instr, XMU_instr, MEM_instr, GUCH_instr, cnt_instr;
 
     //ALU here is misc GUCH ops, like i2f, add/sub shift etc
-    logic [5:0] alu_op;
+    logic  [5:0] alu_op;
     assign alu_op = MM_instr[10:5];
 
     logic  ALU_cmp, ALU_rb, ALU_rc;
