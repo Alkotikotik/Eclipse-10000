@@ -666,6 +666,10 @@ module SAM (
     logic [5:0]  INIT_rd;
     logic [31:0] INIT_instr;
     logic [11:0] INIT_msk;
+    logic [5:0]  INIT_cnt [0:11];
+    logic [11:0] INIT_trus;
+    logic [22:0] INIT_ret;
+    logic [31:0] INIT_hot;
     always_ff @(posedge clk) begin
         INIT_vanq_a <= vanquished_a;
         INIT_vanq_b <= vanquished_b;
@@ -687,7 +691,11 @@ module SAM (
         INIT_fire  <= isINIT_valid & ~|ISS_hold; //can PACK fire, or is stall of some kind
         INIT_pack  <= PACK_ISS;
         INIT_instr <= ISS_instr;
-        INIT_msk   <= cnt_on;
+        INIT_msk   <= ISS_msk;
+        INIT_cnt   <= cnt_rd;
+        INIT_trus  <= PACKs_trus[PACK_ISS];
+        INIT_ret   <= PACKs_ret[{PACK_ISS, ISS_instr[25:23]}];
+        INIT_hot   <= ISS_hot;
         INIT_rd    <= ISS_rd;
         INIT_slot  <= ISS_slot;
     end
@@ -699,12 +707,12 @@ module SAM (
     logic  [6:0] cnt_sum [0:11];
     logic  [5:0] cnt_nxt [0:11];
     assign ISS_cnt_inst = isINIT_valid & ~|ISS_hold & (ISS_instr[31:28] == 4'b1011);
-    assign cnt_val = (ISS_instr[24:23] == 2'b00) ? 6'd2 : {{5{ISS_instr[24]}}, ISS_instr[24] ^ ISS_instr[23]};
+    assign cnt_val = (INIT_instr[24:23] == 2'b00) ? 6'd2 : {{5{INIT_instr[24]}}, INIT_instr[24] ^ INIT_instr[23]};
 
     //Sum up cnt with PACKs_cnt, and floor to zero if its below zero
     always_comb begin : CNT_FLOOR
         for (int i = 0; i < 12; i++) begin
-            cnt_sum[i] = {1'b0, cnt_rd[i]} + {cnt_val[5], cnt_val};
+            cnt_sum[i] = {1'b0, INIT_cnt[i]} + {cnt_val[5], cnt_val};
             cnt_nxt[i] = (cnt_val[5] & cnt_sum[i][6]) ? 6'h0 : cnt_sum[i][5:0];
         end
     end : CNT_FLOOR
@@ -712,33 +720,33 @@ module SAM (
     always_comb begin : CNT_SELECT
         for (int i = 0; i < 12; i++) begin
             cnt_sel[i] = 1'b0;
-            unique case (ISS_instr[27:25]) //idk why am i using unique case
+            unique case (INIT_instr[27:25]) //idk why am i using unique case
                 3'b000: cnt_sel[i] = 1'b1;
-                3'b001: cnt_sel[i] = cnt_rd[i] != 6'h0;
-                3'b010: cnt_sel[i] = cnt_rd[i] == 6'h0 & PACKs_trus[PACK_ISS][i];
-                3'b011: cnt_sel[i] = cnt_rd[i] != 6'h0 | PACKs_trus[PACK_ISS][i];
-                3'b100: cnt_sel[i] = cnt_rd[i] == 6'h1;
+                3'b001: cnt_sel[i] = INIT_cnt[i] != 6'h0;
+                3'b010: cnt_sel[i] = INIT_cnt[i] == 6'h0 & INIT_trus[i];
+                3'b011: cnt_sel[i] = INIT_cnt[i] != 6'h0 | INIT_trus[i];
+                3'b100: cnt_sel[i] = INIT_cnt[i] == 6'h1;
                 default: ;
             endcase
-            cnt_sel[i] = cnt_sel[i] & ISS_msk[i];
-            cnt_on[i]  = ISS_msk[i] & (cnt_rd[i] == 6'h0);
-            cnt_aft[i] = ISS_msk[i] & (cnt_sel[i] ? ISS_instr[24] & ~|cnt_rd[i][5:2] & (ISS_instr[23] ? ~&cnt_rd[i][1:0] : ~cnt_rd[i][1]) : (cnt_rd[i] == 6'h0));
+            cnt_sel[i] = cnt_sel[i] & INIT_msk[i];
+            cnt_on[i]  = INIT_msk[i] & (INIT_cnt[i] == 6'h0);
+            cnt_aft[i] = INIT_msk[i] & (cnt_sel[i] ? INIT_instr[24] & ~|INIT_cnt[i][5:2] & (INIT_instr[23] ? ~&INIT_cnt[i][1:0] : ~INIT_cnt[i][1]) : (INIT_cnt[i] == 6'h0));
         end
     end : CNT_SELECT
     assign cnt_jmp = ~|cnt_aft;
 
-    assign cf_res = isINIT_valid & ~|ISS_hold & (ISS_instr[31:29] == 3'b101);
-    assign cf_end = cf_res & (ISS_instr[28:26] == 3'b011);
-    assign cf_wr  = cf_res & (ISS_instr[28] ? cnt_jmp : ~&ISS_instr[27:26]);
-    assign cf_pc  = (ISS_instr[28:26] == 3'b010) ? PACKs_ret[{PACK_ISS, ISS_instr[25:23]}] : ISS_instr[22:0];
+    assign cf_res = INIT_fire & (INIT_instr[31:29] == 3'b101);
+    assign cf_end = cf_res & (INIT_instr[28:26] == 3'b011);
+    assign cf_wr  = cf_res & (INIT_instr[28] ? cnt_jmp : ~&INIT_instr[27:26]);
+    assign cf_pc  = (INIT_instr[28:26] == 3'b010) ? INIT_ret : INIT_instr[22:0];
 
     always_ff @(posedge clk or negedge rst_n) begin : RSV_CRRY
         if (!rst_n) begin
             RSV_pcw <= 32'h0;
             RSV_stw <= 32'h0;
         end else begin
-            RSV_pcw <= ISS_hot & {32{cf_wr}};
-            RSV_stw <= ISS_hot & {32{cf_res}};
+            RSV_pcw <= INIT_hot & {32{cf_wr}};
+            RSV_stw <= INIT_hot & {32{cf_res}};
             RSV_end <= cf_end;
             RSV_pc  <= cf_pc;
         end
@@ -759,8 +767,8 @@ module SAM (
                 end
             end
             always_ff @(posedge clk) begin : CNT_WR
-                if (cf_end | (ISS_cnt_inst & cnt_sel[lane])) begin
-                    PACKs_cnt[PACK_ISS] <= cf_end ? 6'h0 : cnt_nxt[lane];
+                if (cf_end | (cf_res & INIT_instr[28] & cnt_sel[lane])) begin
+                    PACKs_cnt[INIT_pack] <= cf_end ? 6'h0 : cnt_nxt[lane];
                 end
             end : CNT_WR
             assign cnt_rd[lane] = PACKs_cnt[PACK_ISS];
@@ -847,7 +855,7 @@ module SAM (
         CONST_fire  <= INIT_fire;
         CONST_pack  <= INIT_pack;
         CONST_instr <= INIT_instr;
-        CONST_msk   <= INIT_msk;
+        CONST_msk   <= cnt_on;
         CONST_rd    <= INIT_rd;
         CONST_slot  <= INIT_slot;
         CONST_abs_a <= (INIT_instr[31:29] == 3'b000) & INIT_instr[2];
