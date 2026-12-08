@@ -86,10 +86,10 @@ module SAM (
     (* ram_style = "distributed" *) logic [5:0]  PACKs_waitrc  [0:31];
     (* ram_style = "distributed" *) logic [1:0]  PACKs_conf    [0:31];
     (* ram_style = "distributed" *) logic [31:0] PACKs_lns     [0:31]; //launch numbers
-    logic [5:0]  cnt_rd [0:11]; //6bit cnt per lane, only if cnt is 0; lane is active
-    (* ram_style = "distributed" *) logic [22:0] PACKs_ret [0:255]; //8return addresses per PACK
+    (* ram_style = "distributed" *) logic [22:0] PACKs_ret     [0:255]; //8return addresses per PACK
     PACK_sts     PACKs_sts     [0:31];    //states: free / needs fetch / instr buffered
     logic [22:0] PACKs_PCs     [0:31];
+    logic [5:0]  cnt_rd [0:11]; //6bit cnt per lane, only if cnt is 0; lane is active
     logic [1:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
     logic [1:0][5:0] PACKs_rds [0:31];  //2 rds i've been talking about
     logic [1:0]  PACKs_blk     [0:31]; //2 per pack, whether instr was loaded or blocked
@@ -111,7 +111,7 @@ module SAM (
     logic [0:0]  cnt_jmp;
 
     //just a big mux on operands, every flag i could possibly need(for now)
-    logic [5:0] instr_rd, instr_ra, instr_rb, instr_rc;
+    logic [5:0] instr_rd,  instr_ra, instr_rb, instr_rc;
     logic [0:0] FMA_instr, IFMA_instr, XMU_instr, MEM_instr, GUCH_instr, cnt_instr;
 
     //ALU here is misc GUCH ops, like i2f, add/sub shift etc
@@ -286,11 +286,11 @@ module SAM (
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
         if (!rst_n) begin //long time no see rst...
             PACK_cnt <= 5'h0;
+            PACK_nxt <= 5'h1;
             acc_instr <= 1'b0;
             FILL_valid <= 1'b0;
             PC_live <= 1'b0;
         end else begin
-            PACK_nxt <= PACK_cnt + 5'h1;
             acc_instr <= 1'b0;
             FILL_valid <= new_instr & PC_live & (PACKs_sts[PACK_cnt] == HUNGRY);
             FILL_pack <= PACK_cnt;
@@ -304,6 +304,7 @@ module SAM (
             if (new_instr) begin
                 //fetch next one
                 PACK_cnt <= PACK_nxt;
+                PACK_nxt <= PACK_nxt + 5'h1;
                 PC <= PACKs_PCs[PACK_nxt];
                 PACK_PC <= PACK_nxt;
                 PC_live <= (PACKs_sts[PACK_nxt] == HUNGRY) | ((PACKs_sts[PACK_nxt] == WAITING) & ~PACKs_isCF[PACK_nxt]);
@@ -928,7 +929,7 @@ module SAM (
         dec_efp_op      = 1'b0;
         dec_int_op      = 1'b1;
         dec_int_mul     = 1'b0;
-        dec_signed  = 1'b0;
+        dec_signed      = 1'b0;
         dec_neg_p       = 1'b0;
         dec_neg_c       = 1'b0;
         dec_sh_shr      = 1'b0;
@@ -1074,7 +1075,7 @@ module SAM (
 
         //Moved XMU decoding to here, bc no point in decoding it along with GUCH ops
         XMU_opcode <= CONST_instr[4:1]; //idk why did i expect to decode XMU_opcode per XMU variant
-        XMU_efp <= CONST_instr[0];
+        XMU_efp    <= CONST_instr[0];
         XMU_signed <= CONST_instr[5] | &CONST_instr[4:1]; //rc[0] is signed
         //21 for COS/SIN, 23 for EXP2, ATAN and FRACT, conf for KURV, rest
         //doesn't case, which allows for this neat ternary, atp its not
