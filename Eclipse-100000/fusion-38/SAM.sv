@@ -51,12 +51,12 @@ module SAM (
     generate
         for (lane = 0; lane < 12; lane++) begin : LANE
             for (bank = 0; bank < 3; bank++) begin : BANK
-                (* ram_style = "block" *) logic [31:0] mem [0:511];
+                (* ram_style = "block" *) logic [31:0] RF [0:511];
                 always_ff @(posedge clk) begin : W_R //world record
                     if (RF_we[bank] & RF_wmsk[lane]) begin
-                        mem[RF_waddr[bank]] <= RF_wdata[lane][bank];
+                        RF[RF_waddr[bank]] <= RF_wdata[lane][bank];
                     end
-                    PACK_regs [lane][bank]  <= mem[RF_raddr[bank]];
+                    PACK_regs [lane][bank]  <= RF[RF_raddr[bank]]; //thats for registered read btw
                     PACK_rdata[lane][bank]  <= PACK_regs[lane][bank];
                 end : W_R
             end : BANK
@@ -166,7 +166,7 @@ module SAM (
                 rc_used   = MM_instr[4:1] == 4'b1111;
                 XMU_instr = 1'b1;
             end
-            3'b011: begin //MEM
+            3'b011: begin //RF
                 ra_used   = 1'b1;
                 rd_used   = MM_instr[2:0] == 3'b000;
                 rb_is_rd  = MM_instr[2:0] == 3'b001;
@@ -593,7 +593,7 @@ module SAM (
     //per cycle, therefore allowing 2 XMU-Ts per SAM.
     (* ram_style = "block" *) logic [71:0] TBL [0:1023];
     initial begin
-        $readmemh("transcendentals.mem", TBL);
+        $readmemh("transcendentals.RF", TBL);
     end
     logic [71:0] TBL_regs [0:1];
     logic [71:0] TBL_data [0:1];
