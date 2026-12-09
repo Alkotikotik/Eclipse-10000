@@ -46,7 +46,6 @@ module SAM (
     logic [31:0] RF_wdata [0:11][0:2];
     logic [31:0] PACK_regs[0:11][0:2];
     logic [31:0] PACK_rdata[0:11][0:2];
-
     genvar lane, bank;
     generate
         for (lane = 0; lane < 12; lane++) begin : LANE
