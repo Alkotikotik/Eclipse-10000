@@ -4,7 +4,7 @@ module IC (
     input logic rst_n,
 
     input logic [22:0] PC,
-    input logic [4:0]  PACK,
+    input logic [4:0]  PACK_ID,
     input logic fetch_vld,
 
     output logic [31:0]  IC_instr, //MM_instr, IC stands for integrated circuit and i see, so thats a nice pun wait d cache would be DC holy shit
