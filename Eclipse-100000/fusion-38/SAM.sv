@@ -700,13 +700,26 @@ module SAM (
         INIT_slot  <= ISS_slot;
     end
 
+    logic  [0:0] ISS_cnt_inst, cnt_pend;
+    assign ISS_cnt_inst = isINIT_valid & ~|ISS_hold & (ISS_instr[31:28] == 4'b1011);
+
+    always_ff @(posedge clk) begin : CNT_UPD
+        if (ISS_cnt_inst) begin
+            cnt_pend <= 1'b0; //feels weird writing it here
+        end
+    end : CNT_UPD
+
+    //=> RSV (Reserve) <=//
+    //|
+    //[---- branch thingy
+    //RSV is a bit of an interesting stage too, it doesn't add a latency to
+    //overall SAM, and it runs in parallel to the CONST however it is not
+    //inherently connected to INIT, so i decided to give it a separate header.
     //So here happens all cmp logic, and doesn't matter what happens next or
     //before or now, it just does its cmp thing and then frees the pack up
-    logic  [0:0] ISS_cnt_inst, cnt_pend;
     logic  [5:0] cnt_val;
     logic  [6:0] cnt_sum [0:11];
     logic  [5:0] cnt_nxt [0:11];
-    assign ISS_cnt_inst = isINIT_valid & ~|ISS_hold & (ISS_instr[31:28] == 4'b1011);
     assign cnt_val = (INIT_instr[24:23] == 2'b00) ? 6'd2 : {{5{INIT_instr[24]}}, INIT_instr[24] ^ INIT_instr[23]};
 
     //Sum up cnt with PACKs_cnt, and floor to zero if its below zero
@@ -751,12 +764,6 @@ module SAM (
             RSV_pc  <= cf_pc;
         end
     end : RSV_CRRY
-
-    always_ff @(posedge clk) begin : CNT_UPD
-        if (ISS_cnt_inst) begin
-            cnt_pend <= 1'b0; //feels weird writing it here
-        end
-    end : CNT_UPD
 
     generate
         for (lane = 0; lane < 12; lane++) begin : CNT_LN

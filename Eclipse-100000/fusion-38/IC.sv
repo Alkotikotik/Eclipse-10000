@@ -22,7 +22,7 @@ module IC (
     //Initiate the read
     //2 BRAM36s per SAM of IC should be plenty, in SDP with registered read
     //Imma finally use LRU for this, with choice between either of BRAMs
-    logic [63:0] IC_rd    [0:1];
+    logic [63:0] RD_data    [0:1];
     logic [0:0]  refill_we, refill_BRAM;
     logic [8:0]  refill_addr;
     genvar bram;
@@ -33,7 +33,7 @@ module IC (
                 if (refill_we & (refill_BRAM == 1'(bram))) begin
                     IC_data[refill_addr] <= MM_ARB.rsp_data;
                 end
-                IC_rd[bram] <= IC_data[PC[9:1]];
+                RD_data[bram] <= IC_data[PC[9:1]];
             end : IC_BRAM
         end : BRAM36
     endgenerate
@@ -43,35 +43,35 @@ module IC (
     //here i read 36*2 which is 8 parity bits, not enough for 13bit tag
     //So my beloved LUTRAM it is.
     (* ram_style = "distributed" *) logic [12:0] tags [0:63][0:1];
-    logic [12:0] cur_tag [0:1];
+    logic [12:0] RD_tag [0:1];
     initial begin //as shrimple as that
         tags = '{default: '0};
     end
     always_ff @(posedge clk) begin : TAG_RD
-        cur_tag <= tags[PC[9:4]];
+        RD_tag <= tags[PC[9:4]];
     end : TAG_RD
 
-    logic [22:0] SEL_pc;
-    logic [4:0]  SEL_pack;
-    logic [0:0]  SEL_vld;
-    always_ff @(posedge clk or negedge rst_n) begin : RD_VLD
+    logic [22:0] RD_PC;
+    logic [4:0]  RD_PACK;
+    logic [0:0]  RD_vld;
+    always_ff @(posedge clk or negedge rst_n) begin : RD_RST
         if (!rst_n) begin
-            SEL_vld <= 1'b0;
+            RD_vld <= 1'b0;
         end else begin
-            SEL_vld <= fetch_vld;
+            RD_vld <= fetch_vld;
         end
-    end : RD_VLD
-    always_ff @(posedge clk) begin : RD_DLY
-        SEL_pc   <= PC;
-        SEL_pack <= PACK;
-    end : RD_DLY
+    end : RD_RST
+    always_ff @(posedge clk) begin : RD_CRRY
+        RD_PC   <= PC;
+        RD_PACK <= PACK;
+    end : RD_CRRY
 
     //=> SEL (Select) <=//
     //Select instr and other stuff
     logic [0:0]  BRAM0_hit, BRAM1_hit, SEL_hit;
     always_comb begin : TAG_CMP
-        BRAM0_hit = cur_tag[0] == SEL_pc[22:10];
-        BRAM1_hit = cur_tag[1] == SEL_pc[22:10]; //im missing something fs
+        BRAM0_hit = RD_tag[0] == RD_PC[22:10];
+        BRAM1_hit = RD_tag[1] == RD_PC[22:10]; //im missing something fs
         SEL_hit   = BRAM0_hit | BRAM1_hit;
     end : TAG_CMP
 
@@ -80,16 +80,16 @@ module IC (
             IC_hit  <= 1'b0;
             IC_miss <= 1'b0;
         end else begin
-            IC_hit  <= SEL_vld & SEL_hit;
-            IC_miss <= SEL_vld & ~SEL_hit;
+            IC_hit  <= RD_vld & SEL_hit;
+            IC_miss <= RD_vld & ~SEL_hit;
         end
     end : SEL_OUT
     always_ff @(posedge clk) begin : SEL_INSTR
-        IC_PACK <= SEL_pack;
+        IC_PACK <= RD_PACK;
         if (BRAM0_hit) begin
-            IC_instr <= SEL_pc[0] ? IC_rd[0][31:0] : IC_rd[0][63:32];
+            IC_instr <= RD_PC[0] ? RD_data[0][31:0] : RD_data[0][63:32];
         end else if (BRAM1_hit) begin
-            IC_instr <= SEL_pc[0] ? IC_rd[1][31:0] : IC_rd[1][63:32];
+            IC_instr <= RD_PC[0] ? RD_data[1][31:0] : RD_data[1][63:32];
         end
     end : SEL_INSTR
 
@@ -102,8 +102,8 @@ module IC (
     //indicate which entry was the oldest or youngest i suppose
     (* ram_style = "distributed" *) logic LRU [0:63];
     always_ff @(posedge clk) begin : LRU_UPD
-        if (SEL_vld & SEL_hit) begin //i think this is right idk what im writing tho
-             LRU[SEL_pc[9:4]] <= BRAM0_hit; //thats nice
+        if (RD_vld & SEL_hit) begin //i think this is right idk what im writing tho
+             LRU[RD_PC[9:4]] <= BRAM0_hit; //thats nice
         end
     end : LRU_UPD
 
