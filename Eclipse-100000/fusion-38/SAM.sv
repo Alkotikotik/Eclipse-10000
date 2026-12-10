@@ -592,7 +592,7 @@ module SAM (
     //per cycle, therefore allowing 2 XMU-Ts per SAM.
     (* ram_style = "block" *) logic [71:0] TBL [0:1023];
     initial begin
-        $readmemh("transcendentals.RF", TBL);
+        $readmemh("transcendentals.mem", TBL);
     end
     logic [71:0] TBL_regs [0:1];
     logic [71:0] TBL_data [0:1];
