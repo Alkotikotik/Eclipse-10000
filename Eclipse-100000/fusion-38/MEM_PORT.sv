@@ -9,7 +9,7 @@ interface MEM_PORT;
     logic [0:0]  wr_next;
     logic [63:0] wr_data;
 
-    logic [0:0]  rsp_vld, rsp_last;
+    logic [0:0]  rsp_vld, rsp_last; //rsp my man long time no see
     logic [4:0]  rsp_id;
     logic [63:0] rsp_data;
 

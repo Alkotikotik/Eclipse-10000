@@ -9,7 +9,7 @@ module IC (
 
     output logic [31:0]  IC_instr, //MM_instr, IC stands for integrated circuit and i see, so thats a nice pun wait d cache would be DC holy shit
     output logic IC_hit, IC_miss,
-    output logic [4:0] IC_PACK, //miss machinary allat stuff
+    output logic [4:0]   IC_PACK, //miss machinary allat stuff
     output logic [31:0]  IC_wake, //for waking up PACKs that wait for the instr
 
     //bundle of wires going into cache arbiter, and after cache arb the will go to the EMI
@@ -82,6 +82,7 @@ module IC (
         end else begin
             IC_hit  <= RD_vld & SEL_hit;
             IC_miss <= RD_vld & ~SEL_hit;
+            SEL_match <= SEL_alasdjkh;
         end
     end : SEL_OUT
     always_ff @(posedge clk) begin : SEL_INSTR
@@ -113,7 +114,19 @@ module IC (
         end
     end : TAG_WD
 
-    //=> MISS (Miss) <=//
+    always_comb begin : QUEUE_SEL
+        SEL_alasdjkh = 1'b0;
+        if (SEL_miss) begin
+            for (int i = 16; i < 32; i++) begin
+                if (RD_PC[23:10] == wait_ln[i]) begin
+                    wait_ls[RD_PACK] = 1'b1;
+                    SEL_alasdjkh = 1'b1;
+                end
+            end
+        end
+    end : QUEUE_SEL
+
+    //=> MSS (Miss) <=//
     //Miss handler, so i came up with a p cool thing, even though im sure im
     //not the first one. Basically there is a table of current requests and
     //every time someone misses it first checks if someone already missed that
@@ -121,6 +134,32 @@ module IC (
     //I believe its helpful bc PACKs are probably generally gonna access data
     //that is near each other, though thats just my hypothesis.
     //That must be in ffs bc i compare every miss to every entry
-    logic [22:0] wait_ln [0:31]; //wait line, max 32 entries
+    logic [18:0] wait_ln [0:31]; //wait line, max 32 entries
+    logic [4:0]  req_ong; //which req currently writes to the BRAM
+    logic [31:0] wait_ls [0:31]; //for each PACK which req in wait_ln does it wait on
+    logic alasdjkh;
+
+    //this might not fit, i might just want to compare it in the SEL, wait
+    //actually why not, half there half here
+    always_comb begin : QUEUE_MSS
+        alasdjkh = 1'b0;
+        if (SEL_miss) begin
+            for (int i = 0; i < 16; i++) begin
+                if (SEL_PC[23:10] == wait_ln[i]) begin
+                    wait_ls[SEL_PACK] = wait_ln[i]; //nonnonoo
+                    alasdjkh = 1'b1;
+                end
+            end
+        end
+    end : QUEUE_MSS
+
+    logic new_req;
+    always_ff @(posedge clk) begin
+        if (~alasdjkh & ~SEL_found) begin
+            new_req <= SEL_miss;
+            //CRRY
+        end else if (SEL_miss) begin
+        end
+    end
 
 endmodule
