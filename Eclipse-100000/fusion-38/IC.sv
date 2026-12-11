@@ -112,4 +112,15 @@ module IC (
             tags[PC[9:4]][LRU[PC[9:4]]] <= PC[22:10];
         end
     end : TAG_WD
+
+    //=> MISS (Miss) <=//
+    //Miss handler, so i came up with a p cool thing, even though im sure im
+    //not the first one. Basically there is a table of current requests and
+    //every time someone misses it first checks if someone already missed that
+    //exact thing and waiting for memory, and if yes don't req anything.
+    //I believe its helpful bc PACKs are probably generally gonna access data
+    //that is near each other, though thats just my hypothesis.
+    //That must be in ffs bc i compare every miss to every entry
+    logic [22:0] wait_ln [0:31]; //wait line, max 32 entries
+
 endmodule
