@@ -31,7 +31,7 @@ module CORE(
     //3 cycles per instruction to 5, we'll see about that I gotta optimze it.
 
     //Stages go as follows:
-    //IF(Instruction Fetch) |=> GA(Gather) |=> EX(Execute) |=> VER(Verify) |=> WB(Write - back)
+    //IF(Instruction Fetch) |-> GA(Gather) |-> EX(Execute) |-> VER(Verify) |-> WB(Write - back)
     //====//
 
     logic  demolish;   //Removes current instructions on the branch misprediction/branch

@@ -66,6 +66,20 @@ module IC (
         RD_PACK <= PACK;
     end : RD_CRRY
 
+    //Shortest one bc PC just arrives
+    always_comb begin : QUEUER_RD
+        RD_alasdjkh = 1'b0;
+        if (SEL_miss) begin
+            for (int i = 24; i < 32; i++) begin
+                if (PC[23:10] == wait_ln[i]) begin
+                    wait_ls[PACK] = 1'b1;
+                    RD_alasdjkh = 1'b1;
+                    //CRRY it
+                end
+            end
+        end
+    end : QUEUER_RD
+
     //=> SEL (Select) <=//
     //Select instr and other stuff
     logic [0:0]  BRAM0_hit, BRAM1_hit, SEL_hit;
@@ -114,17 +128,17 @@ module IC (
         end
     end : TAG_WD
 
-    always_comb begin : QUEUE_SEL
+    always_comb begin : QUEUER_SEL
         SEL_alasdjkh = 1'b0;
         if (SEL_miss) begin
-            for (int i = 16; i < 32; i++) begin
+            for (int i = 12; i < 24; i++) begin
                 if (RD_PC[23:10] == wait_ln[i]) begin
                     wait_ls[RD_PACK] = 1'b1;
                     SEL_alasdjkh = 1'b1;
                 end
             end
         end
-    end : QUEUE_SEL
+    end : QUEUER_SEL
 
     //=> MSS (Miss) <=//
     //Miss handler, so i came up with a p cool thing, even though im sure im
@@ -136,30 +150,45 @@ module IC (
     //That must be in ffs bc i compare every miss to every entry
     logic [18:0] wait_ln [0:31]; //wait line, max 32 entries
     logic [4:0]  req_ong; //which req currently writes to the BRAM
-    logic [31:0] wait_ls [0:31]; //for each PACK which req in wait_ln does it wait on
+    logic [4:0]  wait_ls [0:31]; //for each PACK which req in wait_ln does it wait on
     logic alasdjkh;
 
     //this might not fit, i might just want to compare it in the SEL, wait
     //actually why not, half there half here
-    always_comb begin : QUEUE_MSS
+    always_comb begin : QUEUER_MSS
         alasdjkh = 1'b0;
         if (SEL_miss) begin
-            for (int i = 0; i < 16; i++) begin
+            for (int i = 0; i < 12; i++) begin
                 if (SEL_PC[23:10] == wait_ln[i]) begin
-                    wait_ls[SEL_PACK] = wait_ln[i]; //nonnonoo
+                    wait_ls[SEL_PACK] = i; //now we are talkign
                     alasdjkh = 1'b1;
                 end
             end
         end
-    end : QUEUE_MSS
+    end : QUEUER_MSS
 
     logic new_req;
     always_ff @(posedge clk) begin
-        if (~alasdjkh & ~SEL_found) begin
+        if (~alasdjkh & ~SEL_found & ~SEL_RD_found) begin //anything with more that 2 words makes me feel bad
             new_req <= SEL_miss;
             //CRRY
-        end else if (SEL_miss) begin
         end
     end
+
+    //=> REQ (Request) <=//
+    //Yeah yeah request
+    logic [4:0] req_id;
+    always_ff @(posedge clk) begin : REQUESTER
+        if (new_req) begin
+            //no more than 32 on flight request can be issued, simply bc there is no way
+            req_id <= req_id + 5'b1;
+            MM_ARB.req <= 1'b1;
+            MM_ARB.req_we <= 1'b0; //not writing anything
+            MM_ARB.req_line <= MSS_ln;
+            MM_ARB.req_id <= req_id;
+            MM_ARB.wr_data <= 63'hDEAD_BEEF;
+        end
+    end : REQUESTER
+
 
 endmodule

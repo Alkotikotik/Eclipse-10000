@@ -240,7 +240,7 @@ module SAM (
 
     //Simple round-robin fetching for now, gotta love randomely placed operands in the ISA
     //Also this is kinda expensive, but im afraid there is no way around it.
-    //Also again FILL |=> PREISS are two separate pipeline stages that run
+    //Also again FILL ->(can't use *> here) PREISS are two separate pipeline stages that run
     //after each other, just as regular ones are. However, FILLER can't go into ISS because
     //ISS reads what fill wrote. I could create another stage before PREISS,
     //but that wouldn't add latency actually, because issue
