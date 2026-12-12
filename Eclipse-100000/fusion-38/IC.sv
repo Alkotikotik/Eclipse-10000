@@ -118,16 +118,20 @@ module IC (
     //logic, later it turned out that it isn't even used for hardware caches...
     //But here i am using it, its simple 2 way one though, 1 bit per BRAM to
     //indicate which entry was the oldest or youngest i suppose
-    (* ram_style = "distributed" *) logic LRU [0:63];
+    //So i came up with an idea to use 2bit saturating counter for LRU
+    (* ram_style = "distributed" *)logic [1:0] LRU [0:63];
+    logic  [1:0] LRU_CUR;
+    assign LRU_CUR = LRU[RD_PC[9:4]];
     always_ff @(posedge clk) begin : LRU_UPD
-        if (RD_vld & SEL_hit) begin //i think this is right idk what im writing tho
-             LRU[RD_PC[9:4]] <= BRAM0_hit; //thats nice
+        if (RD_vld & SEL_hit) begin
+            LRU[RD_PC[9:4]] <= BRAM0_hit ? ((LRU_CUR == 2'b11) ? LRU_CUR : LRU_CUR + 2'b1)
+                                         : ((LRU_CUR == 2'b00) ? LRU_CUR : LRU_CUR - 2'b1);
         end
     end : LRU_UPD
 
     always_ff @(posedge clk) begin : TAG_WD
         if (MM_ARB.rsp_last) begin
-            tags[PC[9:4]][LRU[PC[9:4]]] <= PC[22:10];
+            tags[PC[9:4]][LRU_CUR[0]] <= PC[22:10];
         end
     end : TAG_WD
 
@@ -255,9 +259,7 @@ module IC (
             MM_ARB.req_we   <= 1'b0; //not writing anything
             MM_ARB.req_line <= req_ln;
             MM_ARB.req_id   <= req_idx;
-            MM_ARB.wr_data  <= 64'hDEAD_BEEF;
+            MM_ARB.wr_data  <= 64'hDeadD_BeeF; //worthy 24ffs
         end
     end : REQ_DATA
-
-
 endmodule
