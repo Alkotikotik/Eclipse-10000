@@ -201,7 +201,7 @@ module IC (
                 wait_vld[IC_PACK] <= 1'b1;
             end
             if (IC_miss) begin
-                wait_on[IC_PACK] <= 1'b1;
+                wait_on [IC_PACK] <= 1'b1;
             end
         end
     end : MSS_ST
