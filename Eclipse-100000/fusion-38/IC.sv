@@ -25,25 +25,19 @@ module IC (
     logic [63:0] RD_data    [0:1];
     logic [0:0]  refill_we, refill_BRAM;
     logic [8:0]  refill_addr;
+    logic [63:0] refill_data;
     genvar bram;
     generate
         for (bram = 0; bram < 2; bram++) begin : BRAM36
             (* ram_style = "block" *) logic [63:0] IC_data [0:511];
             always_ff @(posedge clk) begin : IC_BRAM
                 if (refill_we & (refill_BRAM == 1'(bram))) begin
-                    IC_data[refill_addr] <= MM_ARB.rsp_data;
+                    IC_data[refill_addr] <= refill_data;
                 end
                 RD_data[bram] <= IC_data[PC[9:1]];
             end : IC_BRAM
         end : BRAM36
     endgenerate
-
-    //as simple as that
-    always_ff @(posedge clk) begin : REFILL
-        refill_addr <= {wait_ln[MM_ARB.rsp_id], MM_ARB.rsp_beat};
-        refill_bram <= ~|MM_ABR.beat ? LRU[1][wait_l[MM_ARB.rsp_id]] : refill_bram; //MSB
-        refill_we   <= MM_ARB.rsp_vld;
-    end : REFILL
 
     //In the CPU i stored tags in BRAM's parity bits, unfortunately though it
     //doesn't fit here bc in CPU i read 36*4 bits, which is 16parity beats,
@@ -54,8 +48,11 @@ module IC (
     initial begin //as shrimple as that
         tags = '{default: '0};
     end
+    logic [1:0]  tag_vld [0:63];
+    logic [1:0]  RD_tvld;
     always_ff @(posedge clk) begin : TAG_RD
-        RD_tag <= tags[PC[9:4]];
+        RD_tag  <= tags[PC[9:4]];
+        RD_tvld <= tag_vld[PC[9:4]];
     end : TAG_RD
 
     logic [22:0] RD_PC;
@@ -68,6 +65,7 @@ module IC (
             RD_vld <= fetch_vld;
         end
     end : RD_RST
+
     always_ff @(posedge clk) begin : RD_CRRY
         RD_PC   <= PC;
         RD_PACK <= PACK_ID;
@@ -90,8 +88,8 @@ module IC (
     //Select instr and other stuff
     logic [0:0]  BRAM0_hit, BRAM1_hit, SEL_hit;
     always_comb begin : TAG_CMP
-        BRAM0_hit = RD_tag[0] == RD_PC[22:10];
-        BRAM1_hit = RD_tag[1] == RD_PC[22:10]; //im missing something fs
+        BRAM0_hit = RD_tvld[0] & (RD_tag[0] == RD_PC[22:10]);
+        BRAM1_hit = RD_tvld[1] & (RD_tag[1] == RD_PC[22:10]); //im missing something fs
         SEL_hit   = BRAM0_hit | BRAM1_hit;
     end : TAG_CMP
 
@@ -129,18 +127,70 @@ module IC (
     (* ram_style = "distributed" *)logic [1:0] LRU [0:63];
     logic  [1:0] LRU_CUR;
     assign LRU_CUR = LRU[RD_PC[9:4]];
+
+    logic [4:0]  req_ong; //which req currently writes to the BRAM
+    logic [12:0] refill_tag;
+    logic [0:0]  refill_last;
+    logic [18:0] rsp_ln;
+    logic [0:0]  rsp_frst, rsp_bram;
+    always_comb begin : REFILL_BRAM
+        rsp_ln   = wait_ln[MM_ARB.rsp_id];
+        rsp_frst = MM_ARB.rsp_vld & (MM_ARB.rsp_beat == 3'h0);
+        if (refill_last & (refill_addr[8:3] == rsp_ln[5:0])) begin
+            rsp_bram = ~refill_BRAM;
+        end else begin
+            rsp_bram = LRU[rsp_ln[5:0]][1];
+        end
+    end : REFILL_BRAM
+
+    //as simple as that
+    always_ff @(posedge clk) begin : REFILL
+        refill_addr <= {rsp_ln[5:0], MM_ARB.rsp_beat};
+        refill_BRAM <= rsp_frst ? rsp_bram : refill_BRAM;
+        refill_data <= MM_ARB.rsp_data;
+        refill_tag  <= rsp_ln[18:6];
+        req_ong     <= MM_ARB.rsp_id;
+    end : REFILL
+
+    always_ff @(posedge clk or negedge rst_n) begin : REFILL_RST
+        if (!rst_n) begin
+            refill_we   <= 1'b0;
+            refill_last <= 1'b0;
+        end else begin
+            refill_we   <= MM_ARB.rsp_vld;
+            refill_last <= MM_ARB.rsp_vld & MM_ARB.rsp_last;
+        end
+    end : REFILL_RST
+
     always_ff @(posedge clk) begin : LRU_UPD
-        if (RD_vld & SEL_hit) begin
+        if (refill_last) begin
+            LRU[refill_addr[8:3]] <= {2{~refill_BRAM}};
+        end else if (RD_vld & SEL_hit) begin
             LRU[RD_PC[9:4]] <= BRAM0_hit ? ((LRU_CUR == 2'b11) ? LRU_CUR : LRU_CUR + 2'b1)
                                          : ((LRU_CUR == 2'b00) ? LRU_CUR : LRU_CUR - 2'b1);
         end
     end : LRU_UPD
 
     always_ff @(posedge clk) begin : TAG_WD
-        if (MM_ARB.rsp_last) begin
-            tags[PC[9:4]][LRU_CUR[0]] <= PC[22:10];
+        if (refill_last) begin
+            tags[refill_addr[8:3]][refill_BRAM] <= refill_tag;
         end
     end : TAG_WD
+
+    always_ff @(posedge clk or negedge rst_n) begin : TAG_VALID
+        if (!rst_n) begin
+            for (int i = 0; i < 64; i++) begin
+                tag_vld[i] <= 2'b00;
+            end
+        end else begin
+            if (refill_we & (refill_addr[2:0] == 3'h0)) begin
+                tag_vld[refill_addr[8:3]][refill_BRAM] <= 1'b0;
+            end
+            if (refill_last) begin
+                tag_vld[refill_addr[8:3]][refill_BRAM] <= 1'b1;
+            end
+        end
+    end : TAG_VALID
 
     logic [31:0] SEL_match;
     always_ff @(posedge clk) begin : QUEUER_SEL
@@ -157,7 +207,6 @@ module IC (
     //I believe its helpful bc PACKs are probably generally gonna access data
     //that is near each other, though thats just my hypothesis.
     //That must be in ffs bc i compare every miss to every entry
-    logic [4:0]  req_ong; //which req currently writes to the BRAM
     logic [4:0]  wait_ls [0:31]; //for each PACK which req in wait_ln does it wait on
     logic alasdjkh;
     logic [31:0] wait_on;
@@ -167,21 +216,23 @@ module IC (
     //Wake em up on the last bit of respective PACK
     always_comb begin : WAKER
         for (int i = 0; i < 32; i++) begin
-            free_hot[i] = MM_ARB.rsp_last & (MM_ARB.rsp_id == 5'(i));
-            wake[i]     = MM_ARB.rsp_last & wait_on[i] & (wait_ls[i] == MM_ARB.rsp_id);
+            free_hot[i] = refill_last & (req_ong == 5'(i));
+            wake[i]     = refill_last & wait_on[i] & (wait_ls[i] == req_ong);
         end
     end : WAKER
 
     //this might not fit, i might just want to compare it in the SEL, wait
     //actually why not, half there half here, yup split it accross 3 cycles
     //and accross bits
+    logic [31:0] mss_match, mss_first;
     always_comb begin : QUEUER_MSS
-        alasdjkh = 1'b0;
-        mss_idx  = 5'h0;
+        mss_match = SEL_match & wait_vld & ~free_hot;
+        mss_first = mss_match & (~mss_match + 32'h1);
+        alasdjkh  = |mss_match;
+        mss_idx   = 5'h0;
         for (int i = 0; i < 32; i++) begin
-            if (SEL_match[i] & wait_vld[i] & ~free_hot[i]) begin
-                mss_idx  = mss_idx | 5'(i);
-                alasdjkh = 1'b1;
+            if (mss_first[i]) begin
+                mss_idx = mss_idx | 5'(i);
             end
         end
     end : QUEUER_MSS

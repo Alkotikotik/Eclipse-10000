@@ -10,7 +10,7 @@ interface MEM_PORT;
     logic [63:0] wr_data;
 
     logic [0:0]  rsp_vld, rsp_last; //rsp my man long time no see
-    logic [2:0]  rsp_beat, //0-7
+    logic [2:0]  rsp_beat; //0-7
     logic [4:0]  rsp_id;
     logic [63:0] rsp_data;
 
@@ -21,6 +21,6 @@ interface MEM_PORT;
 
     modport arb (
         input  req, req_we, req_line, req_id, wr_data,
-        output req_awck, wr_next, rsp_vld, rsp_last, rsp_id, rsp_data
+        output req_awck, wr_next, rsp_vld, rsp_last, rsp_id, rsp_data, rsp_beat
     );
 endinterface
