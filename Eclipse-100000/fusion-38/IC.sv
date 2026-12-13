@@ -115,6 +115,7 @@ module IC (
         SEL_ln  <= RD_PC[22:4];
         SEL_way0 <= BRAM0_hit;
     end : SEL_CRRY
+
     always_ff @(posedge clk) begin : SEL_INSTR
         if (BRAM0_hit) begin
             IC_instr <= RD_PC[0] ? RD_data[0][31:0] : RD_data[0][63:32];
