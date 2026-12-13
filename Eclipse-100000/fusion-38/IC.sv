@@ -38,6 +38,13 @@ module IC (
         end : BRAM36
     endgenerate
 
+    //as simple as that
+    always_ff @(posedge clk) begin : REFILL
+        refill_addr <= {wait_ln[MM_ARB.rsp_id], MM_ARB.rsp_beat};
+        refill_bram <= ~|MM_ABR.beat ? LRU[1][wait_l[MM_ARB.rsp_id]] : refill_bram; //MSB
+        refill_we   <= MM_ARB.rsp_vld;
+    end : REFILL
+
     //In the CPU i stored tags in BRAM's parity bits, unfortunately though it
     //doesn't fit here bc in CPU i read 36*4 bits, which is 16parity beats,
     //here i read 36*2 which is 8 parity bits, not enough for 13bit tag
