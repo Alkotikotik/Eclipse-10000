@@ -42,16 +42,21 @@ module IC (
     //In the CPU i stored tags in BRAM's parity bits, unfortunately though it
     //doesn't fit here bc in CPU i read 36*4 bits, which is 16parity beats,
     //here i read 36*2 which is 8 parity bits, not enough for 13bit tag
-    //So my beloved LUTRAM it is.
-    (* ram_style = "distributed" *) logic [12:0] tags [0:63][0:1];
+    //So my beloved LUTRAM it is. So my beloved bram failed just a little bit
+    //It couldn't store tags as 2d array, so i just split it into 2 which
+    //saved 500LUTs
+    (* ram_style = "distributed" *) logic [12:0] tags0 [0:63];
+    (* ram_style = "distributed" *) logic [12:0] tags1 [0:63];
     logic [12:0] RD_tag [0:1];
     initial begin //as shrimple as that
-        tags = '{default: '0};
+        tags0 = '{default: '0};
+        tags1 = '{default: '0};
     end
     logic [1:0]  tag_vld [0:63];
     logic [1:0]  RD_tvld;
     always_ff @(posedge clk) begin : TAG_RD
-        RD_tag  <= tags[PC[9:4]];
+        RD_tag[0] <= tags0[PC[9:4]];
+        RD_tag[1] <= tags1[PC[9:4]];
         RD_tvld <= tag_vld[PC[9:4]];
     end : TAG_RD
 
@@ -104,9 +109,11 @@ module IC (
     end : SEL_OUT
 
     logic [18:0] SEL_ln;
+    logic [0:0]  SEL_way0;
     always_ff @(posedge clk) begin : SEL_CRRY
         IC_PACK <= RD_PACK;
         SEL_ln  <= RD_PC[22:4];
+        SEL_way0 <= BRAM0_hit;
     end : SEL_CRRY
     always_ff @(posedge clk) begin : SEL_INSTR
         if (BRAM0_hit) begin
@@ -126,15 +133,21 @@ module IC (
     //So i came up with an idea to use 2bit saturating counter for LRU
     (* ram_style = "distributed" *)logic [1:0] LRU [0:63];
     logic  [1:0] LRU_CUR;
-    assign LRU_CUR = LRU[RD_PC[9:4]];
+    assign LRU_CUR = LRU[SEL_ln[5:0]];
+
+    //Basically reading one entry of wait_ln is 32:1 mux which is expensive,
+    //but reading one entry of LUTRAM is very cheap, so i copy wait_ln to this
+    //data and read it by index.
+    (* ram_style = "distributed" *) logic [18:0] wait_lncpy [0:31];
 
     logic [4:0]  req_ong; //which req currently writes to the BRAM
     logic [12:0] refill_tag;
     logic [0:0]  refill_last;
+    logic [31:0] refill_free;
     logic [18:0] rsp_ln;
     logic [0:0]  rsp_frst, rsp_bram;
     always_comb begin : REFILL_BRAM
-        rsp_ln   = wait_ln[MM_ARB.rsp_id];
+        rsp_ln   = wait_lncpy[MM_ARB.rsp_id];
         rsp_frst = MM_ARB.rsp_vld & (MM_ARB.rsp_beat == 3'h0);
         if (refill_last & (refill_addr[8:3] == rsp_ln[5:0])) begin
             rsp_bram = ~refill_BRAM;
@@ -156,26 +169,35 @@ module IC (
         if (!rst_n) begin
             refill_we   <= 1'b0;
             refill_last <= 1'b0;
+            refill_free <= 32'h0;
         end else begin
             refill_we   <= MM_ARB.rsp_vld;
             refill_last <= MM_ARB.rsp_vld & MM_ARB.rsp_last;
+            for (int i = 0; i < 32; i++) begin
+                refill_free[i] <= MM_ARB.rsp_vld & MM_ARB.rsp_last & (MM_ARB.rsp_id == 5'(i));
+            end
         end
     end : REFILL_RST
 
     always_ff @(posedge clk) begin : LRU_UPD
         if (refill_last) begin
             LRU[refill_addr[8:3]] <= {2{~refill_BRAM}};
-        end else if (RD_vld & SEL_hit) begin
-            LRU[RD_PC[9:4]] <= BRAM0_hit ? ((LRU_CUR == 2'b11) ? LRU_CUR : LRU_CUR + 2'b1)
+        end else if (IC_hit) begin
+            LRU[SEL_ln[5:0]] <= SEL_way0 ? ((LRU_CUR == 2'b11) ? LRU_CUR : LRU_CUR + 2'b1)
                                          : ((LRU_CUR == 2'b00) ? LRU_CUR : LRU_CUR - 2'b1);
         end
     end : LRU_UPD
 
-    always_ff @(posedge clk) begin : TAG_WD
-        if (refill_last) begin
-            tags[refill_addr[8:3]][refill_BRAM] <= refill_tag;
+    always_ff @(posedge clk) begin : TAG_WD0
+        if (refill_last & ~refill_BRAM) begin
+            tags0[refill_addr[8:3]] <= refill_tag;
         end
-    end : TAG_WD
+    end : TAG_WD0
+    always_ff @(posedge clk) begin : TAG_WD1
+        if (refill_last & refill_BRAM) begin
+            tags1[refill_addr[8:3]] <= refill_tag;
+        end
+    end : TAG_WD1
 
     always_ff @(posedge clk or negedge rst_n) begin : TAG_VALID
         if (!rst_n) begin
@@ -195,7 +217,7 @@ module IC (
     logic [31:0] SEL_match;
     always_ff @(posedge clk) begin : QUEUER_SEL
         for (int i = 0; i < 32; i++) begin
-            SEL_match[i] <= wait_vld[i] & (&RD_peq[i]);
+            SEL_match[i] <= wait_vld[i] & ~refill_free[i] & ~(MM_ARB.rsp_vld & MM_ARB.rsp_last & (MM_ARB.rsp_id == 5'(i))) & (&RD_peq[i]);
         end
     end : QUEUER_SEL
 
@@ -216,7 +238,7 @@ module IC (
     //Wake em up on the last bit of respective PACK
     always_comb begin : WAKER
         for (int i = 0; i < 32; i++) begin
-            free_hot[i] = refill_last & (req_ong == 5'(i));
+            free_hot[i] = refill_free[i];
             wake[i]     = refill_last & wait_on[i] & (wait_ls[i] == req_ong);
         end
     end : WAKER
@@ -226,7 +248,7 @@ module IC (
     //and accross bits
     logic [31:0] mss_match, mss_first;
     always_comb begin : QUEUER_MSS
-        mss_match = SEL_match & wait_vld & ~free_hot;
+        mss_match = SEL_match;
         mss_first = mss_match & (~mss_match + 32'h1);
         alasdjkh  = |mss_match;
         mss_idx   = 5'h0;
@@ -277,36 +299,42 @@ module IC (
         end
     end : MSS_TBL
 
+    always_ff @(posedge clk) begin : WAIT_LNQ_WR
+        if (new_req) begin
+            wait_lncpy[IC_PACK] <= SEL_ln;
+        end
+    end : WAIT_LNQ_WR
+
     //=> REQ (Request) <=//
     //Yeah yeah request
-    logic  [31:0] req_pend, req_hot;
-    logic  [18:0] req_ln;
-    logic  [4:0]  req_idx;
-    logic  req_take;
+    //I replaced my prev version with this new req_queue(q is queue)
+    //version, which is req FIFO, i think i initially planned it but i forgot
+    //to do it so now i did it.
+    (* ram_style = "distributed" *) logic [23:0] req_q [0:31];
+    logic  [5:0]  req_wr, req_rd;
+    logic  req_take, req_emp;
     assign req_take = ~MM_ARB.req | MM_ARB.req_awck;
-    always_comb begin : REQ_PICK
-        req_hot = req_pend & (~req_pend + 32'h1);
-        req_idx = 5'h0;
-        req_ln  = 19'h0;
-        for (int i = 0; i < 32; i++) begin
-            if (req_hot[i]) begin
-                req_idx = req_idx | 5'(i);
-                req_ln  = req_ln  | wait_ln[i];
-            end
+    assign req_emp  = req_wr == req_rd;
+    always_ff @(posedge clk) begin : REQ_PUSH
+        if (new_req) begin
+            req_q[req_wr[4:0]] <= {IC_PACK, SEL_ln};
         end
-    end : REQ_PICK
+    end : REQ_PUSH
 
     always_ff @(posedge clk or negedge rst_n) begin : REQUESTER
         if (!rst_n) begin
-            req_pend    <= 32'h0;
-            MM_ARB.req  <= 1'b0;
+            req_wr     <= 6'h0;
+            req_rd     <= 6'h0;
+            MM_ARB.req <= 1'b0;
         end else begin
-            if (req_take) begin
-                req_pend   <= req_pend & ~req_hot;
-                MM_ARB.req <= |req_pend;
-            end
             if (new_req) begin
-                req_pend[IC_PACK] <= 1'b1;
+                req_wr <= req_wr + 6'h1;
+            end
+            if (req_take) begin
+                MM_ARB.req <= ~req_emp;
+                if (~req_emp) begin
+                    req_rd <= req_rd + 6'h1;
+                end
             end
         end
     end : REQUESTER
@@ -315,8 +343,8 @@ module IC (
         if (req_take) begin
             //no more than 32 on flight request can be issued, simply bc there is no way
             MM_ARB.req_we   <= 1'b0; //not writing anything
-            MM_ARB.req_line <= req_ln;
-            MM_ARB.req_id   <= req_idx;
+            MM_ARB.req_line <= req_q[req_rd[4:0]][18:0];
+            MM_ARB.req_id   <= req_q[req_rd[4:0]][23:19];
             MM_ARB.wr_data  <= 64'hDeadD_BeeF; //worthy 24ffs
         end
     end : REQ_DATA
