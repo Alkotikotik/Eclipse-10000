@@ -94,7 +94,7 @@ module IC (
     logic [0:0]  BRAM0_hit, BRAM1_hit, SEL_hit;
     always_comb begin : TAG_CMP
         BRAM0_hit = RD_tvld[0] & (RD_tag[0] == RD_PC[22:10]);
-        BRAM1_hit = RD_tvld[1] & (RD_tag[1] == RD_PC[22:10]); //im missing something fs
+        BRAM1_hit = RD_tvld[1] & (RD_tag[1] == RD_PC[22:10]);
         SEL_hit   = BRAM0_hit | BRAM1_hit;
     end : TAG_CMP
 
@@ -194,6 +194,7 @@ module IC (
             tags0[refill_addr[8:3]] <= refill_tag;
         end
     end : TAG_WD0
+
     always_ff @(posedge clk) begin : TAG_WD1
         if (refill_last & refill_BRAM) begin
             tags1[refill_addr[8:3]] <= refill_tag;
@@ -215,12 +216,34 @@ module IC (
         end
     end : TAG_VALID
 
+    logic [0:0]  MSS_vld1, MSS_vld2, MSS_new1;
+    logic [4:0]  MSS_ent1, MSS_ent2;
     logic [31:0] SEL_match;
     always_ff @(posedge clk) begin : QUEUER_SEL
         for (int i = 0; i < 32; i++) begin
-            SEL_match[i] <= wait_vld[i] & ~refill_free[i] & ~(MM_ARB.rsp_vld & MM_ARB.rsp_last & (MM_ARB.rsp_id == 5'(i))) & (&RD_peq[i]);
+            SEL_match[i] <= wait_vld[i] & ~refill_free[i] & ~(MM_ARB.rsp_vld & MM_ARB.rsp_last & (MM_ARB.rsp_id == 5'(i))) & (&RD_peq[i])
+                          & ~(MSS_new1 & (MSS_ent1 == 5'(i)));
         end
     end : QUEUER_SEL
+
+    //Match check happens in 3 cycles so if in first cycle some PACK missed
+    //and issue req to some like and in the next exact cycle some other PACK
+    //missed and issued req to the same line they both initiate a req and
+    //queuer is too late to handle it. So i just delay last two lines and cmp
+    //them.
+    logic [6:0]  RD_eq1, RD_eq2;
+    logic [0:0]  SEL_fwd1, SEL_fwd2;
+    always_ff @(posedge clk) begin : FWDER
+        for (int j = 0; j < 6; j++) begin
+            RD_eq1[j] <= PC[4+3*j +: 3] == RD_PC [4+3*j +: 3]; //cmp is split across RD and SEL, for path ofc
+            RD_eq2[j] <= PC[4+3*j +: 3] == SEL_ln[0+3*j +: 3]; //so it isn't fully in SEL, but whatever
+        end
+        RD_eq1[6] <= PC[22] == RD_PC[22];
+        RD_eq2[6] <= PC[22] == SEL_ln[18];
+
+        SEL_fwd1 <= &RD_eq1;
+        SEL_fwd2 <= &RD_eq2;
+    end : FWDER
 
     //=> MSS (Miss) <=//
     //Miss handler, so i came up with a p cool thing, even though im sure im
@@ -247,21 +270,32 @@ module IC (
     //this might not fit, i might just want to compare it in the SEL, wait
     //actually why not, half there half here, yup split it accross 3 cycles
     //and accross bits
-    logic [31:0] mss_match, mss_first;
+    logic [0:0]  fwd1, fwd2;
+    logic [4:0]  cam_idx;
     always_comb begin : QUEUER_MSS
-        mss_match = SEL_match;
-        mss_first = mss_match & (~mss_match + 32'h1);
-        alasdjkh  = |mss_match;
-        mss_idx   = 5'h0;
+        fwd1     = SEL_fwd1 & MSS_vld1 & ~(refill_last & (req_ong == MSS_ent1));
+        fwd2     = SEL_fwd2 & MSS_vld2 & ~(refill_last & (req_ong == MSS_ent2));
+        alasdjkh = |SEL_match | fwd1 | fwd2;
+        cam_idx  = 5'h0;
         for (int i = 0; i < 32; i++) begin
-            if (mss_first[i]) begin
-                mss_idx = mss_idx | 5'(i);
+            if (SEL_match[i]) begin
+                cam_idx = cam_idx | 5'(i);
             end
         end
+        mss_idx  = fwd1 ? MSS_ent1 :
+                   fwd2 ? MSS_ent2 : cam_idx;
     end : QUEUER_MSS
 
     logic  new_req;
     assign new_req = IC_miss & ~alasdjkh;
+
+    always_ff @(posedge clk) begin : FWD_SOMETHING
+        MSS_vld1 <= IC_miss;
+        MSS_new1 <= new_req;
+        MSS_ent1 <= alasdjkh ? mss_idx : IC_PACK;
+        MSS_vld2 <= MSS_vld1 & ~(refill_last & (req_ong == MSS_ent1));
+        MSS_ent2 <= MSS_ent1;
+    end : FWD_SOMETHING
 
     always_ff @(posedge clk or negedge rst_n) begin : MSS_ST
         if (!rst_n) begin
