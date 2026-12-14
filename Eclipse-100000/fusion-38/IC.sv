@@ -229,8 +229,7 @@ module IC (
     //Match check happens in 3 cycles so if in first cycle some PACK missed
     //and issue req to some like and in the next exact cycle some other PACK
     //missed and issued req to the same line they both initiate a req and
-    //queuer is too late to handle it. So i just delay last two lines and cmp
-    //them.
+    //queuer is too late to handle it. So i just delay last two lines and cmp them.
     logic [6:0]  RD_eq1, RD_eq2;
     logic [0:0]  SEL_fwd1, SEL_fwd2;
     always_ff @(posedge clk) begin : FWDER
