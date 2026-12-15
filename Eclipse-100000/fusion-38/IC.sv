@@ -349,6 +349,7 @@ module IC (
     logic  req_take, req_emp;
     assign req_take = ~MM_ARB.req | MM_ARB.req_awck;
     assign req_emp  = req_wr == req_rd;
+
     always_ff @(posedge clk) begin : REQ_PUSH
         if (new_req) begin
             req_q[req_wr[4:0]] <= {IC_PACK, SEL_ln};
