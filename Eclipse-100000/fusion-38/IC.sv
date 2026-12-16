@@ -217,7 +217,7 @@ module IC (
     end : TAG_VALID
 
     logic [0:0]  MSS_vld1, MSS_vld2, MSS_new1;
-    logic [4:0]  MSS_ent1, MSS_ent2;
+    logic [4:0]  MSS_ent1, MSS_ent2, MSS_pack1;
     logic [31:0] SEL_match;
     always_ff @(posedge clk) begin : QUEUER_SEL
         for (int i = 0; i < 32; i++) begin
@@ -262,7 +262,8 @@ module IC (
     always_comb begin : WAKER
         for (int i = 0; i < 32; i++) begin
             free_hot[i] = refill_free[i];
-            wake[i]     = refill_last & wait_on[i] & (wait_ls[i] == req_ong);
+            wake[i]     = refill_last & wait_on[i] & ((MSS_vld1 & (MSS_pack1 == 5'(i))) ? (MSS_ent1   == req_ong)
+                                                                                    : (wait_ls[i] == req_ong));
         end
     end : WAKER
 
@@ -289,11 +290,12 @@ module IC (
     assign new_req = IC_miss & ~alasdjkh;
 
     always_ff @(posedge clk) begin : FWD_SOMETHING
-        MSS_vld1 <= IC_miss;
-        MSS_new1 <= new_req;
-        MSS_ent1 <= alasdjkh ? mss_idx : IC_PACK;
-        MSS_vld2 <= MSS_vld1 & ~(refill_last & (req_ong == MSS_ent1));
-        MSS_ent2 <= MSS_ent1;
+        MSS_vld1  <= IC_miss;
+        MSS_new1  <= new_req;
+        MSS_ent1  <= alasdjkh ? mss_idx : IC_PACK;
+        MSS_pack1 <= IC_PACK;
+        MSS_vld2  <= MSS_vld1 & ~(refill_last & (req_ong == MSS_ent1));
+        MSS_ent2  <= MSS_ent1;
     end : FWD_SOMETHING
 
     always_ff @(posedge clk or negedge rst_n) begin : MSS_ST
@@ -321,12 +323,8 @@ module IC (
     end : MSS_ST
 
     always_ff @(posedge clk) begin : MSS_TBL
-        if (IC_miss) begin
-            if (alasdjkh) begin
-                wait_ls[IC_PACK] <= mss_idx; //now we are talkign
-            end else begin
-                wait_ls[IC_PACK] <= IC_PACK;
-            end
+        if (MSS_vld1) begin
+            wait_ls[MSS_pack1] <= MSS_ent1; //now we are talkign
         end
         if (new_req) begin
             wait_ln[IC_PACK] <= SEL_ln;
