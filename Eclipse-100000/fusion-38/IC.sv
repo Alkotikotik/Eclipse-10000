@@ -326,13 +326,13 @@ module IC (
         if (MSS_vld1) begin
             wait_ls[MSS_pack1] <= MSS_ent1; //now we are talkign
         end
-        if (new_req) begin
+        if (IC_miss) begin //changing to it from new_req adds 40MHz, bc of huge fanout
             wait_ln[IC_PACK] <= SEL_ln;
         end
     end : MSS_TBL
 
     always_ff @(posedge clk) begin : WAIT_LNQ_WR
-        if (new_req) begin
+        if (IC_miss) begin //And it doesn't matter bc 1)same PACK can't miss two times in a row, 2) on merge wait_vld stays 0 so its ignored
             wait_lncpy[IC_PACK] <= SEL_ln;
         end
     end : WAIT_LNQ_WR
