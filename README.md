@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> The README and the paper are heavily outdated. Since then, I have:
+> The README and the paper are heavily outdated like really really heavily. Since then, I have:
 >
 > - Completely rebuilt and optimized the CPU, and prepared it for a real FPGA with a 7.5 ns critical path
 > - Added variable-length instructions to the ISA, and bunch of instructions
