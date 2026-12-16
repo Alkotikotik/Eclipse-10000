@@ -7,7 +7,7 @@ module SAM (
     output logic [22:0] PC,
     output logic [4:0]  PACK_PC,
     //fixed 32bit instructions, i think its nice
-    input  logic [31:0] MM_instr,
+    input  logic [31:0] IC_instr,
     input  logic new_instr, //set to 1 when new instruction has been loaded
     output logic acc_instr, //accepted instr
 
@@ -43,8 +43,8 @@ module SAM (
     logic [8:0]  RF_waddr [0:2];
     logic [0:0]  RF_we    [0:2]; //holy moly its legal
     logic [11:0] RF_wmsk;
-    logic [31:0] RF_wdata [0:11][0:2];
-    logic [31:0] PACK_regs[0:11][0:2];
+    logic [31:0] RF_wdata  [0:11][0:2];
+    logic [31:0] PACK_regs [0:11][0:2];
     logic [31:0] PACK_rdata[0:11][0:2];
     genvar lane, bank;
     generate
@@ -69,9 +69,7 @@ module SAM (
         RSVNG
     } PACK_sts;
 
-    //So in SIMT PACKs can issue instruction even if previos issue of that
-    //exact PACK hasn't finished. The only issue is the hazard of using
-    //register that hasn't been written yet but should have been. Write-use or
+    //So in SIMT PACKs can issue instruction even if previos issue of that exact PACK hasn't finished. The only issue is the hazard of using register that hasn't been written yet but should have been. Write-use or
     //whatever its called. I solve it by having a buffer of two rd registers
     //that are in the pipeline and if PACK wants to issue an instruction it
     //has to make sure they don't collide. 5 bits to address a PACK btw
@@ -96,6 +94,7 @@ module SAM (
     logic [11:0] PACKs_trus    [0:31];
     logic [1:0]  PACKs_cnfq    [0:31];
     logic [31:0] PACKs_isXMUT, PACKs_isATAN, PACKs_isCF;
+    logic [0:0]  PACKs_iws     [0:31]; //one bit per PACK to indicate whether it waits on memory or not, rn only for instr mem but ill prolly reuse it for dc too
 
     logic [31:0] needs_slot;
     logic [1:0]  ISS_hold;
@@ -115,15 +114,15 @@ module SAM (
 
     //ALU here is misc GUCH ops, like i2f, add/sub shift etc
     logic  [5:0] alu_op;
-    assign alu_op = MM_instr[10:5];
+    assign alu_op = IC_instr[10:5];
 
     logic  ALU_cmp, ALU_rb, ALU_rc;
     assign ALU_cmp =  alu_op[5] & ~alu_op[3];
     assign ALU_rb  = (alu_op[5:3] == 3'b000) | (alu_op[5:2] == 4'b0010) | (alu_op[5:3] == 3'b100);
 
     logic  cmp_op, cnt_tru;
-    assign cmp_op  = (MM_instr[31:29] == 3'b100) & ((MM_instr[4:2] == 3'b000) | ((MM_instr[4:2] == 3'b100) & ALU_cmp));
-    assign cnt_tru = (MM_instr[31:28] == 4'b1011) & (MM_instr[27:26] == 2'b01);
+    assign cmp_op  = (IC_instr[31:29] == 3'b100) & ((IC_instr[4:2] == 3'b000) | ((IC_instr[4:2] == 3'b100) & ALU_cmp));
+    assign cnt_tru = (IC_instr[31:28] == 4'b1011) & (IC_instr[27:26] == 2'b01);
     assign ALU_rc  = ((alu_op[5:3] == 3'b001) & |alu_op[1:0]) | (alu_op[5:3] == 3'b010);
 
     //So it was pretty bad just now, but I realized that my ISA kinda sucked,
@@ -148,7 +147,7 @@ module SAM (
         MEM_instr  = 1'b0;
         GUCH_instr = 1'b0;
         cnt_instr  = 1'b0;
-        unique case (MM_instr[31:29])
+        unique case (IC_instr[31:29])
             3'b000: begin //FMA
                 {rd_used, ra_used, rb_used, rc_used} = 4'b1111;
                 FMA_instr = 1'b1;
@@ -159,21 +158,21 @@ module SAM (
             end
             3'b010: begin //XMU
                 rd_used   = 1'b1;
-                rc_is_ra  = MM_instr[4:1] == 4'b1001;
+                rc_is_ra  = IC_instr[4:1] == 4'b1001;
                 ra_used   = ~rc_is_ra;
-                rb_used   = (MM_instr[4:1] == 4'b1000) | (MM_instr[4:1] == 4'b1001) | (MM_instr[4:1] == 4'b1111);
-                rc_used   = MM_instr[4:1] == 4'b1111;
+                rb_used   = (IC_instr[4:1] == 4'b1000) | (IC_instr[4:1] == 4'b1001) | (IC_instr[4:1] == 4'b1111);
+                rc_used   = IC_instr[4:1] == 4'b1111;
                 XMU_instr = 1'b1;
             end
             3'b011: begin //RF
                 ra_used   = 1'b1;
-                rd_used   = MM_instr[2:0] == 3'b000;
-                rb_is_rd  = MM_instr[2:0] == 3'b001;
+                rd_used   = IC_instr[2:0] == 3'b000;
+                rb_is_rd  = IC_instr[2:0] == 3'b001;
                 MEM_instr = 1'b1;
             end
             3'b100: begin //GUCH
                 GUCH_instr = 1'b1;
-                unique case (MM_instr[4:2])
+                unique case (IC_instr[4:2])
                     //i love sv for that, and overall too
                     3'b000:         {ra_used, rb_used, rc_used} = 3'b111;
                     3'b001, 3'b011: {rd_used, ra_used, rb_used, rc_used} = 4'b1111;
@@ -188,7 +187,7 @@ module SAM (
                 endcase
             end
             3'b101: begin
-                if (MM_instr[28]) begin
+                if (IC_instr[28]) begin
                     cnt_instr = 1'b1;
                 end
             end
@@ -199,14 +198,14 @@ module SAM (
     //6'd63 means discard. And yeah thats pretty clean if you ask me
     //6'd61 is 1/255 least useful imo, and its to indicate that cmp_tru should
     //be written. In rarest cases it can clash, but shouldn't happen too often
-    assign instr_rd = rd_is_rc ? MM_instr[10:5]  : rd_used ? MM_instr[28:23] : cmp_op ? 6'd61 : 6'd63;
-    assign instr_ra = ra_used  ? MM_instr[22:17] : cnt_tru ? 6'd61 : 6'd63;//? MM_instr[22:17] : 6'd63;
-    assign instr_rb = rb_is_rd ? MM_instr[28:23] : rb_used ? MM_instr[16:11] : 6'd63;
-    assign instr_rc = rc_is_ra ? MM_instr[22:17] : rc_used ? MM_instr[10:5]  : 6'd63;
+    assign instr_rd = rd_is_rc ? IC_instr[10:5]  : rd_used ? IC_instr[28:23] : cmp_op ? 6'd61 : 6'd63;
+    assign instr_ra = ra_used  ? IC_instr[22:17] : cnt_tru ? 6'd61 : 6'd63;//? IC_instr[22:17] : 6'd63;
+    assign instr_rb = rb_is_rd ? IC_instr[28:23] : rb_used ? IC_instr[16:11] : 6'd63;
+    assign instr_rc = rc_is_ra ? IC_instr[22:17] : rc_used ? IC_instr[10:5]  : 6'd63;
 
     logic [5:0]  PACK_lch;
     logic [31:0] LCH_hot, LCH_free;
-    logic [22:0] LCH_pc;
+    logic [22:0] LCH_PC;
     logic [31:0] LCH_ln;
     logic [11:0] LCH_mask;
     always_comb begin : FIND_LCH
@@ -223,8 +222,7 @@ module SAM (
         for (int k = 0; k < 32; k++) begin
             PACK_lch = PACK_lch & (LCH_hot[k] ? 6'(k) : 6'h3F);
         end
-    end : LCH_ENC
-    always_ff @(posedge clk or negedge rst_n) begin : LCH_DEC
+    end : LCH_ENC always_ff @(posedge clk or negedge rst_n) begin : LCH_DEC
         if (!rst_n) begin
             LCH_hot <= 32'h0;
         end else begin
@@ -246,15 +244,15 @@ module SAM (
     //but that wouldn't add latency actually, because issue
     //path is unchanged and its what matters. And therefore it would add
     //confusion. And whilst this scheme adds confusion too, i believe it is better
-    logic  [4:0] PACK_cnt;
-    logic  [0:0] FILL_valid;
-    logic  [4:0] FILL_pack;
+    logic  [4:0]  PACK_cnt;
+    logic  [0:0]  FILL_vld;
+    logic  [4:0]  FILL_pack;
     logic  [1:0][5:0] FILL_rds;
-    logic  [5:0] FILL_rd, FILL_ra, FILL_rb, FILL_rc;
-    logic  [22:0] FILL_pc;
+    logic  [5:0]  FILL_rd, FILL_ra, FILL_rb, FILL_rc;
+    logic  [22:0] FILL_PC;
     logic  [31:0] FILL_instr;
-    logic  [1:0] blk_comb;
-    logic  [0:0] FILL_isEND;
+    logic  [1:0]  blk_comb;
+    logic  [0:0]  FILL_isEND;
     assign FILL_isEND = FILL_instr[31:26] == 6'b101011;
     assign blk_comb[0] =(
          FILL_isEND
@@ -280,43 +278,55 @@ module SAM (
     logic [0:0] FILL_isXMUT;
     assign FILL_conf   = {&coll, |coll & ~&coll};
     assign FILL_isXMUT = (FILL_instr[31:29] == 3'b010) & (~FILL_instr[4] | (FILL_instr[3] & ~FILL_instr[1]));
-    logic [4:0] PACK_nxt;
+
+    //No more round robin now its a proper fetcher that finds next
+    //HUNGRY PACK and uses it. 32 1bit compares in parallel, shouldn't be tooo bad
+    //Wait i think its my worst path already, well whatever
+    //Also its biased towards the bottom, which i think i can fix it by making
+    //it cyclic somehow prolly
+    logic [5:0] PACK_nxt;
+    always_comb begin : FIND_HUNGRY
+        PACKs_nxt = 6'b011111;
+        for (int i = 32; i > 0; i--) begin
+            if (PACKs_sts[i] == HUNGRY) begin
+                PACK_nxt = {1'b1, 6'(i)};
+            end
+        end
+    end : FIND_HUNGRY
+
     logic [0:0] PC_live;
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
         if (!rst_n) begin //long time no see rst...
             PACK_cnt <= 5'h0;
             PACK_nxt <= 5'h1;
             acc_instr <= 1'b0;
-            FILL_valid <= 1'b0;
+            FILL_vld <= 1'b0;
             PC_live <= 1'b0;
         end else begin
             acc_instr <= 1'b0;
-            FILL_valid <= new_instr & PC_live & (PACKs_sts[PACK_cnt] == HUNGRY);
+            FILL_vld  <= new_instr & PC_live & (PACKs_sts[PACK_cnt] == HUNGRY);
             FILL_pack <= PACK_cnt;
             FILL_rds  <= PACKs_rds[PACK_cnt];
             FILL_rd   <= instr_rd;
             FILL_ra   <= instr_ra;
             FILL_rb   <= instr_rb;
             FILL_rc   <= instr_rc;
-            FILL_pc   <= PC + 23'h1; //inc by 32 bits, 4byte addressible
-            FILL_instr <= MM_instr;
-            if (new_instr) begin
-                //fetch next one
-                PACK_cnt <= PACK_nxt;
-                PACK_nxt <= PACK_nxt + 5'h1;
-                PC <= PACKs_PCs[PACK_nxt];
-                PACK_PC <= PACK_nxt;
-                PC_live <= (PACKs_sts[PACK_nxt] == HUNGRY) | ((PACKs_sts[PACK_nxt] == WAITING) & ~PACKs_isCF[PACK_nxt]);
-                if (PC_live & (PACKs_sts[PACK_cnt] == HUNGRY)) begin //needs fetch state
-                    acc_instr <= 1'b1;
-                end
+            FILL_PC   <= PC + 23'h1; //inc by 32 bits, 4byte addressible
+            FILL_instr <= IC_instr;
+
+            if (PACKs_nxt[5]) begin
+                //thats to IC
+                PC <= PACKs_PCs[PACK_nxt[4:0]];
+                PACK_PC <= PACK_nxt[4:0];
+                PACKs_iws[PACK_nxt[4:0]] <= 1'b1;
             end
         end
+
     end : FETCHER
 
     always_ff @(posedge clk) begin : FILLER
-        if (FILL_valid) begin
-            PACKs_PCs   [FILL_pack] <= FILL_pc;
+        if (FILL_vld) begin
+            PACKs_PCs   [FILL_pack] <= FILL_PC;
             PACKs_instrs[FILL_pack] <= FILL_instr;
             //this is for a waiting instruction
             PACKs_waitrd[FILL_pack] <= FILL_rd;
@@ -328,19 +338,19 @@ module SAM (
             PACKs_cnfq  [FILL_pack] <= FILL_conf;
 
             //Only slot 63 discards, ~&[5:4] trick doesn't work bc of uniforms.
-            needs_slot[FILL_pack] <= ~&FILL_rd;
+            needs_slot  [FILL_pack] <= ~&FILL_rd;
             PACKs_isXMUT[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (~FILL_instr[4] | (FILL_instr[3] & ~FILL_instr[1]));
             PACKs_isATAN[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (FILL_instr[4:1] == 4'b0101);
             PACKs_isCF  [FILL_pack] <= FILL_instr[31:29] == 3'b101;
             if (FILL_instr[31:26] == 6'b101001) begin
-                PACKs_ret[{FILL_pack, FILL_instr[25:23]}] <= FILL_pc;
+                PACKs_ret[{FILL_pack, FILL_instr[25:23]}] <= FILL_PC;
             end
         end
         for (int k = 0; k < 32; k++) begin
-            if (LCH_hot[k]) begin
-                PACKs_PCs[k] <= LCH_pc;
+            if (LCH_hot  [k]) begin
+                PACKs_PCs[k] <= LCH_PC;
             end
-            if (RSV_pcw[k]) begin
+            if (RSV_pcw  [k]) begin
                 PACKs_PCs[k] <= RSV_pc;
             end
         end
@@ -483,7 +493,7 @@ module SAM (
     end : MSK_WR
 
     always_ff @(posedge clk) begin : LAUNCHER
-        LCH_pc  <= PC_lch;
+        LCH_PC  <= PC_lch;
         LCH_ln  <= ln;
         LCH_mask <= lch_msk;
         if (~&PACK_lch) begin
@@ -521,7 +531,7 @@ module SAM (
             for (int k = 0; k < 32; k++) begin
                 if (iss_win[k]) begin
                     PACKs_sts[k] <= PACKs_isCF[k] ? RSVNG : HUNGRY;
-                end else if (FILL_valid & (FILL_pack == 5'(k))) begin
+                end else if (FILL_vld & (FILL_pack == 5'(k))) begin
                     PACKs_sts[k] <= WAITING;
                 end else if (LCH_hot[k]) begin
                     PACKs_sts[k] <= HUNGRY;
@@ -670,7 +680,7 @@ module SAM (
     logic [11:0] INIT_trus;
     logic [22:0] INIT_ret;
     logic [31:0] INIT_hot;
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk) begin : BIG_INIT
         INIT_vanq_a <= vanquished_a;
         INIT_vanq_b <= vanquished_b;
         INIT_vanq_c <= vanquished_c;
@@ -698,7 +708,7 @@ module SAM (
         INIT_hot   <= ISS_hot;
         INIT_rd    <= ISS_rd;
         INIT_slot  <= ISS_slot;
-    end
+    end : BIG_INIT
 
     logic  [0:0] ISS_cnt_inst, cnt_pend;
     assign ISS_cnt_inst = isINIT_valid & ~|ISS_hold & (ISS_instr[31:28] == 4'b1011);
@@ -1164,7 +1174,7 @@ module SAM (
     //thats a precomp for rdy matrix
         always_comb begin : RDY_COMB
         for (int k = 0; k < 32; k++) begin
-            rdy_fill[k]   = FILL_valid & (FILL_pack == 5'(k));
+            rdy_fill[k]   = FILL_vld & (FILL_pack == 5'(k));
 
             blkout_nxt[k] = rdy_fill[k] ? ~FILL_isXMUT      & WB_blkout[5'(FILL_conf)]
                                         : ~PACKs_isXMUT[k]  & WB_blkout[5'(PACKs_cnfq[k])];
