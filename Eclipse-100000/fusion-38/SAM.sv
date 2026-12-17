@@ -6,6 +6,7 @@ module SAM (
     //23bits for 32MB of SDRAM
     output logic [22:0] PC,
     output logic [4:0]  PACK_PC,
+    output logic fetch_vld,
     input  logic [4:0]  PACK_IC,
     input  logic [31:0] IC_wake,
     //fixed 32bit instructions, i think its nice
@@ -284,23 +285,52 @@ module SAM (
     //HUNGRY PACK and uses it. 32 1bit compares in parallel, shouldn't be tooo bad
     //Wait i think its my worst path already, well whatever
     //Also its biased towards the bottom, which i think i can fix it by making
-    //it cyclic somehow prolly
-    logic [5:0] PACK_nxt;
+    //it cyclic somehow prolly. Up up there we go a cyclic fetcher, it picks
+    //only the PACK whos index above preiovesely picked one, if there isn't
+    //one it loops backwards. It should fix the starving
+    logic [5:0]  PACK_nxt;
+    logic [31:0] hngry;
+    logic [31:0] msked_hun;
+    logic [31:0] sum_msk, sum_hun;
+    logic [31:0] picked;
+    logic [31:0] avai_hi;
     always_comb begin : FIND_HUNGRY
-        PACKs_nxt = 6'b011111;
-        for (int i = 32; i > 0; i--) begin
-            if ((PACKs_sts[i] == HUNGRY) & ~PACKs_iws[i]) begin
-                PACK_nxt = {1'b1, 6'(i)};
-            end
+        for (int i = 0; i < 32; i++) begin
+            hngry[i] = (PACKs_sts[i] == HUNGRY) & ~PACKs_iws[i];
+        end
+        msked_hun = hngry & avai_hi;
+        //this adder used as priority picker is peak, it only keeps lowest bit
+        //of a number in only carry chains
+        sum_msk = ~msked_hun + 32'h1;
+        sum_hun = ~hngry     + 32'h1;
+        picked  = |msked_hun ? (msked_hun & sum_msk) : (hngry & sum_hun);
+        PACK_nxt = {|hngry, 5'h0}; //that looks cool with litography
+        for (int k = 0; k < 32; k++) begin //thats def going on a critical path
+            PACK_nxt[4:0] |= {5{picked[k]}} & 5'(k);
         end
     end : FIND_HUNGRY
 
+    //Its one for all bits above PACK that has just been picked
+    logic [5:0]  PICK_nxt;
+    always_ff @(posedge clk or negedge rst_n) begin : PICK_REG
+        if (!rst_n) begin
+            avai_hi  <= 32'h0;
+            PICK_nxt <= 6'h0;
+        end else begin
+            PICK_nxt <= PACK_nxt;
+            if (|hngry) begin
+                avai_hi <= |msked_hun ? ((msked_hun | sum_msk) ^ picked) : ((hngry | sum_hun) ^ picked);
+            end
+        end
+    end : PICK_REG
+
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
         if (!rst_n) begin //long time no see rst...
-            PACK_nxt <= 5'h1;
+            fetch_vld <= 1'b0;
             FILL_vld <= 1'b0;
             PACKs_iws <= 32'h0;
         end else begin
+            fetch_vld <= PICK_nxt[5];
             FILL_vld  <= IC_hit; //delayed hit
             FILL_pack <= PACK_IC;
             FILL_rds  <= PACKs_rds[PACK_IC];
@@ -310,10 +340,12 @@ module SAM (
             FILL_rc   <= instr_rc;
             FILL_PC   <= PACKs_PCs[PACK_IC] + 23'h1; //inc by 32 bits, 4byte addressible
             FILL_instr <= IC_instr;
-            if (PACKs_nxt[5]) begin
+            if (PICK_nxt[5]) begin
                 //thats for IC
-                PC <= PACKs_PCs[PACK_nxt[4:0]];
-                PACK_PC <= PACK_nxt[4:0];
+                PC <= PACKs_PCs[PICK_nxt[4:0]];
+                PACK_PC <= PICK_nxt[4:0];
+            end
+            if (PACK_nxt[5]) begin
                 PACKs_iws[PACK_nxt[4:0]] <= 1'b1;
             end
             //runs every cycle unconditionally to save up some logic, its all
