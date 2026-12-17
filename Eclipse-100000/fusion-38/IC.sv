@@ -8,8 +8,8 @@ module IC (
     input logic fetch_vld,
 
     output logic [31:0]  IC_instr, //MM_instr, IC stands for integrated circuit and i see, so thats a nice pun wait d cache would be DC holy shit
-    output logic IC_hit, IC_miss,
-    output logic [4:0]   IC_PACK, //miss machinary allat stuff
+    output logic IC_hit,
+    output logic [4:0]   PACK_IC, //miss machinary allat stuff
     output logic [31:0]  IC_wake, //for waking up PACKs that wait for the instr
 
     //bundle of wires going into cache arbiter, and after cache arb the will go to the EMI
@@ -98,6 +98,7 @@ module IC (
         SEL_hit   = BRAM0_hit | BRAM1_hit;
     end : TAG_CMP
 
+    logic [0:0] IC_miss;
     always_ff @(posedge clk or negedge rst_n) begin : SEL_OUT
         if (!rst_n) begin
             IC_hit  <= 1'b0;
@@ -111,7 +112,7 @@ module IC (
     logic [18:0] SEL_ln;
     logic [0:0]  SEL_way0;
     always_ff @(posedge clk) begin : SEL_CRRY
-        IC_PACK <= RD_PACK;
+        PACK_IC <= RD_PACK;
         SEL_ln  <= RD_PC[22:4];
         SEL_way0 <= BRAM0_hit;
     end : SEL_CRRY
@@ -292,8 +293,8 @@ module IC (
     always_ff @(posedge clk) begin : FWD_SOMETHING
         MSS_vld1  <= IC_miss;
         MSS_new1  <= new_req;
-        MSS_ent1  <= alasdjkh ? mss_idx : IC_PACK;
-        MSS_pack1 <= IC_PACK;
+        MSS_ent1  <= alasdjkh ? mss_idx : PACK_IC;
+        MSS_pack1 <= PACK_IC;
         MSS_vld2  <= MSS_vld1 & ~(refill_last & (req_ong == MSS_ent1));
         MSS_ent2  <= MSS_ent1;
     end : FWD_SOMETHING
@@ -314,10 +315,10 @@ module IC (
                 end
             end
             if (new_req) begin
-                wait_vld[IC_PACK] <= 1'b1;
+                wait_vld[PACK_IC] <= 1'b1;
             end
             if (IC_miss) begin
-                wait_on [IC_PACK] <= 1'b1;
+                wait_on [PACK_IC] <= 1'b1;
             end
         end
     end : MSS_ST
@@ -327,13 +328,13 @@ module IC (
             wait_ls[MSS_pack1] <= MSS_ent1; //now we are talkign
         end
         if (IC_miss) begin //changing to it from new_req adds 40MHz, bc of huge fanout
-            wait_ln[IC_PACK] <= SEL_ln;
+            wait_ln[PACK_IC] <= SEL_ln;
         end
     end : MSS_TBL
 
     always_ff @(posedge clk) begin : WAIT_LNQ_WR
         if (IC_miss) begin //And it doesn't matter bc 1)same PACK can't miss two times in a row, 2) on merge wait_vld stays 0 so its ignored
-            wait_lncpy[IC_PACK] <= SEL_ln;
+            wait_lncpy[PACK_IC] <= SEL_ln;
         end
     end : WAIT_LNQ_WR
 
@@ -350,7 +351,7 @@ module IC (
 
     always_ff @(posedge clk) begin : REQ_PUSH
         if (new_req) begin
-            req_q[req_wr[4:0]] <= {IC_PACK, SEL_ln};
+            req_q[req_wr[4:0]] <= {PACK_IC, SEL_ln};
         end
     end : REQ_PUSH
 

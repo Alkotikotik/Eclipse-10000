@@ -6,10 +6,13 @@ module SAM (
     //23bits for 32MB of SDRAM
     output logic [22:0] PC,
     output logic [4:0]  PACK_PC,
+    input  logic [4:0]  PACK_IC,
     //fixed 32bit instructions, i think its nice
     input  logic [31:0] IC_instr,
     input  logic new_instr, //set to 1 when new instruction has been loaded
+    input  logic IC_hit,
     output logic acc_instr, //accepted instr
+
 
     //MM passes data to the SAM at kernel launch of KURV and its conf, then
     //writes to TBL. And XMU_T just reads KURV_CONF
@@ -311,9 +314,8 @@ module SAM (
             FILL_ra   <= instr_ra;
             FILL_rb   <= instr_rb;
             FILL_rc   <= instr_rc;
-            FILL_PC   <= PC + 23'h1; //inc by 32 bits, 4byte addressible
+            PACKs_PCs[IC_PACK] <= PC + 23'h1; //inc by 32 bits, 4byte addressible
             FILL_instr <= IC_instr;
-
             if (PACKs_nxt[5]) begin
                 //thats to IC
                 PC <= PACKs_PCs[PACK_nxt[4:0]];
@@ -321,7 +323,6 @@ module SAM (
                 PACKs_iws[PACK_nxt[4:0]] <= 1'b1;
             end
         end
-
     end : FETCHER
 
     always_ff @(posedge clk) begin : FILLER
