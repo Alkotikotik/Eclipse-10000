@@ -7,11 +7,10 @@ module SAM (
     output logic [22:0] PC,
     output logic [4:0]  PACK_PC,
     input  logic [4:0]  PACK_IC,
+    input  logic [31:0] IC_wake,
     //fixed 32bit instructions, i think its nice
     input  logic [31:0] IC_instr,
-    input  logic new_instr, //set to 1 when new instruction has been loaded
     input  logic IC_hit,
-    output logic acc_instr, //accepted instr
 
 
     //MM passes data to the SAM at kernel launch of KURV and its conf, then
@@ -97,7 +96,7 @@ module SAM (
     logic [11:0] PACKs_trus    [0:31];
     logic [1:0]  PACKs_cnfq    [0:31];
     logic [31:0] PACKs_isXMUT, PACKs_isATAN, PACKs_isCF;
-    logic [0:0]  PACKs_iws     [0:31]; //one bit per PACK to indicate whether it waits on memory or not, rn only for instr mem but ill prolly reuse it for dc too
+    logic [31:0] PACKs_iws; //one bit per PACK to indicate whether it waits on memory or not, rn only for instr mem but ill prolly reuse it for dc too
 
     logic [31:0] needs_slot;
     logic [1:0]  ISS_hold;
@@ -247,7 +246,6 @@ module SAM (
     //but that wouldn't add latency actually, because issue
     //path is unchanged and its what matters. And therefore it would add
     //confusion. And whilst this scheme adds confusion too, i believe it is better
-    logic  [4:0]  PACK_cnt;
     logic  [0:0]  FILL_vld;
     logic  [4:0]  FILL_pack;
     logic  [1:0][5:0] FILL_rds;
@@ -291,36 +289,39 @@ module SAM (
     always_comb begin : FIND_HUNGRY
         PACKs_nxt = 6'b011111;
         for (int i = 32; i > 0; i--) begin
-            if (PACKs_sts[i] == HUNGRY) begin
+            if ((PACKs_sts[i] == HUNGRY) & ~PACKs_iws[i]) begin
                 PACK_nxt = {1'b1, 6'(i)};
             end
         end
     end : FIND_HUNGRY
 
-    logic [0:0] PC_live;
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
         if (!rst_n) begin //long time no see rst...
-            PACK_cnt <= 5'h0;
             PACK_nxt <= 5'h1;
-            acc_instr <= 1'b0;
             FILL_vld <= 1'b0;
-            PC_live <= 1'b0;
+            PACKs_iws <= 32'h0;
         end else begin
-            acc_instr <= 1'b0;
-            FILL_vld  <= new_instr & PC_live & (PACKs_sts[PACK_cnt] == HUNGRY);
-            FILL_pack <= PACK_cnt;
-            FILL_rds  <= PACKs_rds[PACK_cnt];
+            FILL_vld  <= IC_hit; //delayed hit
+            FILL_pack <= PACK_IC;
+            FILL_rds  <= PACKs_rds[PACK_IC];
             FILL_rd   <= instr_rd;
             FILL_ra   <= instr_ra;
             FILL_rb   <= instr_rb;
             FILL_rc   <= instr_rc;
-            PACKs_PCs[IC_PACK] <= PC + 23'h1; //inc by 32 bits, 4byte addressible
+            FILL_PC   <= PACKs_PCs[PACK_IC] + 23'h1; //inc by 32 bits, 4byte addressible
             FILL_instr <= IC_instr;
             if (PACKs_nxt[5]) begin
-                //thats to IC
+                //thats for IC
                 PC <= PACKs_PCs[PACK_nxt[4:0]];
                 PACK_PC <= PACK_nxt[4:0];
                 PACKs_iws[PACK_nxt[4:0]] <= 1'b1;
+            end
+            //runs every cycle unconditionally to save up some logic, its all
+            //zeros on non-wake so its fine
+            for (int i = 0; i < 32; i++) begin
+                if (IC_wake[i] | (FILL_vld & (FILL_pack == 5'(i)))) begin //IC_hit(FILL_vld) isn't even related to that loop, its just that it does the same thing so why not
+                    PACKs_iws[i] <= 1'b0;
+                end
             end
         end
     end : FETCHER
