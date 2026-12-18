@@ -15,9 +15,14 @@ module SAM (
 
     //MM passes data to the SAM at kernel launch of KURV and its conf, then
     //writes to TBL. And XMU_T just reads KURV_CONF
-    input logic KURV_new,
+    input logic [0:0]  KURV_new,
     input logic [71:0] KURV_data [0:1],
     input logic [23:0] KURV_CONF,
+
+    //MM does the same thing for uniforms, 8 total btw, 4 for each int and efp
+    input logic [0:0]  UNIF_new,
+    input logic [4:0]  UNIF_addr,
+    input logic [31:0] UNIF_data,
 
     //So when MM runs a kernel it continiosely launches PACKs, it means that
     //it sends initial PC for PACK and launch number, then PACK picks that
@@ -28,7 +33,8 @@ module SAM (
     input logic [31:0] ln, //launch number, nice pun
     input logic [11:0] lch_msk,
 
-    output logic lch_awck
+    output logic lch_awck,
+    output logic SAM_chillin
 );
     //=> PREISS / FILL (Pre-Issue / Fill) <=//
     //Obviosely full issuer didn't fit into ISS, as expected.
@@ -38,6 +44,21 @@ module SAM (
     //got two separate pipelines runnning in here, put instrs into PACKs and
     //issue PACKs, they are independant of each other.
 
+    //first things first check whether sam is idle
+    logic [31:0] PACKs_busy;
+    always_comb begin : BUSY_CMP
+        for (int p = 0; p < 32; p++) begin
+            PACKs_busy[p] = PACKs_sts[p] != FREE;
+        end
+    end : BUSY_CMP
+
+    always_ff @(posedge clk or negedge rst_n) begin : IDLE_REG
+        if (!rst_n) begin
+            SAM_chillin <= 1'b0;
+        end else begin
+            SAM_chillin <= ~|PACKs_busy & ~|LCH_hot & ~new_lch;
+        end
+    end : IDLE_REG
     //Each GUCH(or XMUs) gets its own set of regs, 48 32bit regs to be precise.
     //They stored accross 3 banks of 16 registers
     //RF - register file
@@ -707,8 +728,13 @@ module SAM (
     logic [5:0]  INIT_a, INIT_b, INIT_c;
     //So GUCH_ID and PACK_ID registers, they indicate which PACK or register
     //is it. GUCH_ID is just loop's i and PACK_ID is isscomb.
+    //Alright i decided to ditch PACK_ID in favor of launch number bc launch
+    //number is far more useful, in fact its almost impossible to use gpu
+    //efficiently without being able to read launch number as far as
+    //i understand.
     logic [0:0]  INIT_isGUCH_IDa, INIT_isGUCH_IDb, INIT_isGUCH_IDc;
-    logic [0:0]  INIT_isPACK_IDa, INIT_isPACK_IDb, INIT_isPACK_IDc;
+    logic [0:0]  INIT_islna, INIT_islnb, INIT_islnc;
+    logic [31:0] INIT_ln;
     logic [0:0]  INIT_isIMMb;
     logic [0:0]  INIT_efp, INIT_fire, INIT_slot;
     logic [4:0]  INIT_pack;
@@ -731,14 +757,15 @@ module SAM (
         INIT_isGUCH_IDa <= (ISS_a == 6'd61) & ~ISS_efp;
         INIT_isGUCH_IDb <= (ISS_b == 6'd61) & ~ISS_efp;
         INIT_isGUCH_IDc <= (ISS_c == 6'd61) & ~ISS_efp;
-        INIT_isPACK_IDa <= (ISS_a == 6'd62) & ~ISS_efp;
-        INIT_isPACK_IDb <= (ISS_b == 6'd62) & ~ISS_efp;
-        INIT_isPACK_IDc <= (ISS_c == 6'd62) & ~ISS_efp;
+        INIT_islna  <= (ISS_a == 6'd62) & ~ISS_efp;
+        INIT_islnb  <= (ISS_b == 6'd62) & ~ISS_efp;
+        INIT_islnc  <= (ISS_c == 6'd62) & ~ISS_efp;
         INIT_isIMMb     <= (ISS_instr[31:29] == 3'b100) & (ISS_instr[4:2] == 3'b100) & (ISS_instr[10:8] == 3'b110);
 
         INIT_efp   <= ISS_efp;
         INIT_fire  <= isINIT_valid & ~|ISS_hold; //can PACK fire, or is stall of some kind
         INIT_pack  <= PACK_ISS;
+        INIT_ln    <= PACKs_lns[PACK_ISS];
         INIT_instr <= ISS_instr;
         INIT_msk   <= ISS_msk;
         INIT_cnt   <= cnt_rd;
@@ -877,12 +904,19 @@ module SAM (
         UNIF[31] = 32'h0000_0000; //63 efp 0 / discard
     end
 
+    //UNIFs are written at the kernel launch by MM
+    always_ff @(posedge clk) begin : UNIF_UNIF
+        if (UNIF_new) begin
+            UNIF[UNIF_addr] <= UNIF_data;
+        end
+    end : UNIF_UNIF
+
     //Plain OR just works here since one side is always zero, its p nice.
     logic [31:0] const_a, const_b, const_c;
     always_ff @(posedge clk) begin
-        const_a <= UNIF[{INIT_efp, INIT_a[3:0]}] | (INIT_isPACK_IDa ? {27'h0, INIT_pack} : 32'h0);
-        const_b <= UNIF[{INIT_efp, INIT_b[3:0]}] | (INIT_isPACK_IDb ? {27'h0, INIT_pack} : 32'h0) | (INIT_isIMMb ? {{18{INIT_instr[28]}}, INIT_instr[28:23], INIT_instr[16:11], INIT_instr[1:0]} : 32'h0);
-        const_c <= UNIF[{INIT_efp, INIT_c[3:0]}] | (INIT_isPACK_IDc ? {27'h0, INIT_pack} : 32'h0);
+        const_a <= UNIF[{INIT_efp, INIT_a[3:0]}] | (INIT_islna ? INIT_ln : 32'h0);
+        const_b <= UNIF[{INIT_efp, INIT_b[3:0]}] | (INIT_islnb ? INIT_ln : 32'h0) | (INIT_isIMMb ? {{18{INIT_instr[28]}}, INIT_instr[28:23], INIT_instr[16:11], INIT_instr[1:0]} : 32'h0);
+        const_c <= UNIF[{INIT_efp, INIT_c[3:0]}] | (INIT_islnc ? INIT_ln : 32'h0);
     end
 
     (* keep = "true" *) logic [0:0] CONST_vanq_a [0:11], CONST_vanq_b [0:11], CONST_vanq_c [0:11];
@@ -1036,6 +1070,7 @@ module SAM (
                     end
                     3'b010: begin //LOMUL
                         dec_int_mul = 1'b1;
+                        dec_signed  = 1'b1;
                         dec_int_sh  = 6'd45 - {1'b0, CONST_instr[9:5]};
                         dec_cexp    = 9'd127;
                         dec_OPMODE2 = 7'b1010101;

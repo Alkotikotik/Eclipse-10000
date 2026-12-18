@@ -125,6 +125,8 @@ Memory <<==
 001 : STORE rs, [ra + imm14]
 //reads 1156 bytes(1.12890625 KiB) starting at ra + imm14, loads first 1152 into ROM, then loads KURVCONF of next conseq bytes
 010 : KURVINIT  [ra + imm14]
+//reads 64bytes from ra + imm14 and writes them to uniform slots, first 32bytes to int side second 32bytes to efp side
+011 : UNIFINIT  [ra + imm14]
 010 - 111 : reserved
 
 GUCH <<==

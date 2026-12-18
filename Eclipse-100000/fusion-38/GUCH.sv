@@ -432,7 +432,7 @@ module GUCH (
         DGAF1_cmp_signed <= DGAF0_cmp_signed;
         //its mul_operands btw - im a god of unreadable code. int_op is
         //delayed to DGAF0 in SAM btw
-        DGAF1_mul_op   <= int_mul ? {{3{DGAF0_int_a[31]}}, DGAF0_int_a[31:24], 7'h0} : {DGAF0_int_b[14:0], 3'h0};
+        DGAF1_mul_op   <= int_mul ? {{3{DGAF0_int_a[31] & DGAF0_cmp_signed}}, DGAF0_int_a[31:24], 7'h0} : {DGAF0_int_b[14:0], 3'h0};
     end : DGAF1_CRRY
 
     always_comb begin : sticky_check
