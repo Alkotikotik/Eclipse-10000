@@ -13,7 +13,6 @@ module SAM (
     input  logic [31:0] IC_instr,
     input  logic IC_hit,
 
-
     //MM passes data to the SAM at kernel launch of KURV and its conf, then
     //writes to TBL. And XMU_T just reads KURV_CONF
     input logic KURV_new,
@@ -288,7 +287,6 @@ module SAM (
     //it cyclic somehow prolly. Up up there we go a cyclic fetcher, it picks
     //only the PACK whos index above preiovesely picked one, if there isn't
     //one it loops backwards. It should fix the starving
-    logic [5:0]  PACK_nxt;
     logic [31:0] hngry;
     logic [31:0] msked_hun;
     logic [31:0] sum_msk, sum_hun;
@@ -304,25 +302,32 @@ module SAM (
         sum_msk = ~msked_hun + 32'h1;
         sum_hun = ~hngry     + 32'h1;
         picked  = |msked_hun ? (msked_hun & sum_msk) : (hngry & sum_hun);
-        PACK_nxt = {|hngry, 5'h0}; //that looks cool with litography
-        for (int k = 0; k < 32; k++) begin //thats def going on a critical path
-            PACK_nxt[4:0] |= {5{picked[k]}} & 5'(k);
-        end
     end : FIND_HUNGRY
 
     //Its one for all bits above PACK that has just been picked
-    logic [5:0]  PICK_nxt;
+    logic [31:0] PICK_hot;
+    logic [0:0]  PICK_vld;
     always_ff @(posedge clk or negedge rst_n) begin : PICK_REG
         if (!rst_n) begin
             avai_hi  <= 32'h0;
-            PICK_nxt <= 6'h0;
+            PICK_hot <= 32'h0;
+            PICK_vld <= 1'b0;
         end else begin
-            PICK_nxt <= PACK_nxt;
+            PICK_hot <= picked;
+            PICK_vld <= |hngry;
             if (|hngry) begin
                 avai_hi <= |msked_hun ? ((msked_hun | sum_msk) ^ picked) : ((hngry | sum_hun) ^ picked);
             end
         end
     end : PICK_REG
+
+    logic [5:0]  PACK_nxt;
+    always_comb begin : PACK_ENC
+        PACK_nxt = {PICK_vld, 5'h0}; //that used to look cool but timing is more important
+        for (int k = 0; k < 32; k++) begin //thats def going on a critical path
+            PACK_nxt[4:0] |= {5{PICK_hot[k]}} & 5'(k);
+        end
+    end : PACK_ENC
 
     always_ff @(posedge clk or negedge rst_n) begin : FETCHER
         if (!rst_n) begin //long time no see rst...
@@ -330,7 +335,7 @@ module SAM (
             FILL_vld <= 1'b0;
             PACKs_iws <= 32'h0;
         end else begin
-            fetch_vld <= PICK_nxt[5];
+            fetch_vld <= PACK_nxt[5];
             FILL_vld  <= IC_hit; //delayed hit
             FILL_pack <= PACK_IC;
             FILL_rds  <= PACKs_rds[PACK_IC];
@@ -340,17 +345,17 @@ module SAM (
             FILL_rc   <= instr_rc;
             FILL_PC   <= PACKs_PCs[PACK_IC] + 23'h1; //inc by 32 bits, 4byte addressible
             FILL_instr <= IC_instr;
-            if (PICK_nxt[5]) begin
-                //thats for IC
-                PC <= PACKs_PCs[PICK_nxt[4:0]];
-                PACK_PC <= PICK_nxt[4:0];
-            end
             if (PACK_nxt[5]) begin
-                PACKs_iws[PACK_nxt[4:0]] <= 1'b1;
+                //thats for IC
+                PC <= PACKs_PCs[PACK_nxt[4:0]];
+                PACK_PC <= PACK_nxt[4:0];
             end
             //runs every cycle unconditionally to save up some logic, its all
             //zeros on non-wake so its fine
             for (int i = 0; i < 32; i++) begin
+                if (picked[i]) begin
+                    PACKs_iws[i] <= 1'b1;
+                end
                 if (IC_wake[i] | (FILL_vld & (FILL_pack == 5'(i)))) begin //IC_hit(FILL_vld) isn't even related to that loop, its just that it does the same thing so why not
                     PACKs_iws[i] <= 1'b0;
                 end
