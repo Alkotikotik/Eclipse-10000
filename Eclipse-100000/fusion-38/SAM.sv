@@ -44,7 +44,8 @@ module SAM (
     //got two separate pipelines runnning in here, put instrs into PACKs and
     //issue PACKs, they are independant of each other.
 
-    //first things first check whether sam is idle
+    //first things first check whether sam is idle, one signal should be fine
+    //for MM, might want to extend it later, or not
     logic [31:0] PACKs_busy;
     always_comb begin : BUSY_CMP
         for (int p = 0; p < 32; p++) begin
@@ -52,13 +53,14 @@ module SAM (
         end
     end : BUSY_CMP
 
-    always_ff @(posedge clk or negedge rst_n) begin : IDLE_REG
+    always_ff @(posedge clk or negedge rst_n) begin : CHILLIN_CHECK
         if (!rst_n) begin
             SAM_chillin <= 1'b0;
         end else begin
             SAM_chillin <= ~|PACKs_busy & ~|LCH_hot & ~new_lch;
         end
-    end : IDLE_REG
+    end : CHILLIN_CHECK
+
     //Each GUCH(or XMUs) gets its own set of regs, 48 32bit regs to be precise.
     //They stored accross 3 banks of 16 registers
     //RF - register file
@@ -1372,7 +1374,7 @@ module SAM (
     //in fact I absolutely love them, unsure yet which one i like more between
     //CPUs and GPUs.
     logic [25:0] wb_tags [0:13];
-    logic [31:0] XMUM_CRRY [0:10][0:11]; //just noticed that it spells x mum lmao
+    logic [31:0] XMUM_CRRY [0:11][0:11]; //just noticed that it spells x mum lmao
     logic [0:0]  REG_isGUCH, REG_isXMUM;
     assign REG_isGUCH = (REG_instr[31:29] == 3'b000) | (REG_instr[31:29] == 3'b001) | (REG_instr[31:29] == 3'b100);
     assign REG_isXMUM = (REG_instr[31:29] == 3'b010) & ~(~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]));
@@ -1394,7 +1396,7 @@ module SAM (
             wb_tags[i] <= wb_tags[i - 1];
         end
         XMUM_CRRY[0] <= XMUM_result;
-        for (int i = 1; i < 11; i++) begin //SRLs too
+        for (int i = 1; i < 12; i++) begin //SRLs too
             XMUM_CRRY[i] <= XMUM_CRRY[i - 1];
         end
 
@@ -1412,7 +1414,7 @@ module SAM (
         RF_wmsk <= XMUT_fire ? XMUT_msk : wb_msk;
         for (int i = 0; i < 12; i++) begin
             for (int j = 0; j < 3; j++) begin
-                RF_wdata[i][j] <= XMUT_fire ? DRN_res[i] : wb_xmum ? XMUM_CRRY[10][i] : GUCH_result[i];
+                RF_wdata[i][j] <= XMUT_fire ? DRN_res[i] : wb_xmum ? XMUM_CRRY[11][i] : GUCH_result[i];
             end
         end
         //again - 61th register indicated cmp op
