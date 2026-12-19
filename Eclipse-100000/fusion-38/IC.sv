@@ -7,6 +7,10 @@ module IC (
     input logic [4:0]  PACK_PC,
     input logic fetch_vld,
 
+    //CODE_data is base address of kernel SAM is gonna run, and addresses of
+    //cf istructions are unsiged relative to it. Bc i don't have encoding
+    //space for more than 32MB of instructions (its 8m instructions btw so
+    //plenty)
     input logic [0:0]  CODE_new,
     input logic [25:0] CODE_data,
 
