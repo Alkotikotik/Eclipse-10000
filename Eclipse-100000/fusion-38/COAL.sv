@@ -70,18 +70,29 @@ module COAL (
 
     //=> GEN (Generate) <=//
     //Generate the final lines, lower are bias again and surely this isn't
-    //a problem
-    always_ff @(posedge clk) begin : GEN
-        if (CMP_new) begin
-            served <= 12'h0;
+    //And yeah this is the same hot pick i use like everywhere
+    logic [11:0] waiting, pick, merged;
+    logic [25:0] pick_line;
+    always_comb begin : PICK_LANE
+        waiting   = ~served;
+        pick      = waiting & (~waiting + 12'h1);
+        merged    = 12'h0;
+        pick_line = 26'h0;
+        for (int i = 0; i < 12; i++) begin
+            merged    = merged    | (same[i] & {12{pick[i]}});
+            pick_line = pick_line | (CMP_addr[i][29:4] & {26{pick[i]}});
         end
-        for (int i = 12; i > 0; i--) begin
-            for (int j = 12; j > 0; j--) begin
-                if (same[i][j] & ~(served[i] | served[j])) begin //i shouldn't have 144 ffs
-                    served[i] <= 1'b1;
-                    served[j] <= 1'b1;
-                    cyc_line  <= CMP_addr[i][29:4];
-                end
+    end : PICK_LANE
+
+    always_ff @(posedge clk) begin : GEN
+        if (!rst_n) begin
+            served <= 12'hFFF;
+        end else begin
+            if (CMP_new) begin
+                served <= ~CMP_msk; //thats really nice
+            end else if (|waiting) begin
+                served   <= served | merged;
+                cyc_line <= pick_line;
             end
         end
     end : GEN
