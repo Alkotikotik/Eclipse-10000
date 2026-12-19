@@ -1,5 +1,5 @@
 module COAL (
-    //COAL - Coalescer
+    //COAL - Combines Overlapping Addresses of Lanes aka Coalescer
     //Coalescer that takes addresses from 12 lanes and produces row numberf
     //from them, the pipeline looks like that
     //               [- DC
@@ -26,19 +26,63 @@ module COAL (
 
     input logic [4:0]  mem_PACK,
     input logic [5:0]  mem_rd,
+    input logic [0:0]  new_mem,
+
+    output logic [11:0] served, //whether served to line or not yet
+    output logic [25:0] cyc_line //outputs one line per cycle
 );
 
-    //=> ADDR (Adder of Address) <=//
+    //=> ADDR (Adder of Addresses) <=//
     //peak name honestly
-    logic [31:0] ADDR_addr [11:0];
-    always_comb begin : ADDR
-        for (int a = 0; a < 12; a++) begin
-            ADDR_addr[a] = ras[a] + {18{imm14[13]}, imm14[12:0]};
+    logic [31:0] ADDR_addr [0:11];
+    logic new_ahah;
+    always_ff @(posedge clk) begin : ADDR
+        new_ahah <= 1'b0;
+        if (new_mem & &served) begin
+            new_ahah <= 1'b1;
+            for (int a = 0; a < 12; a++) begin
+                ADDR_addr[a] <= ras[a] + {{18{imm14[13]}}, imm14};
+            end
         end
     end : ADDR
 
     //=> CMP (Compare) <=//
-    //Compare all the addresses to potentially merge them, i gtg unfortunately
-    //tho
+    //Compare all the addresses to potentially merge them
+    //Also this is as symmetrical as age matrix is so i need to do only 66
+    //comparisons instead of 144, ill still have 144 ffs bc why not
+    logic [11:0][11:0] same; //1 if lane's i line is equal to lane's j line
+    always_ff @(posedge clk) begin : CMP
+        for (int i = 0; i < 12; i++) begin
+            same[i][i] <= 1'b1;
+            for (int j = i + 1; j < 12; j++) begin
+                same[i][j] <= (ADDR_addr[i][29:4] == ADDR_addr[j][29:4]);
+                same[j][i] <= (ADDR_addr[i][29:4] == ADDR_addr[j][29:4]);
+            end
+        end
+    end : CMP
 
+    logic [31:0] CMP_addr [0:11];
+    logic CMP_new;
+    always_ff @(posedge clk) begin : CMP_CRRY
+        CMP_addr <= ADDR_addr; //does this work?
+        CMP_new <= new_ahah;
+    end : CMP_CRRY
+
+    //=> GEN (Generate) <=//
+    //Generate the final lines, lower are bias again and surely this isn't
+    //a problem
+    always_ff @(posedge clk) begin : GEN
+        if (CMP_new) begin
+            served <= 12'h0;
+        end
+        for (int i = 12; i > 0; i--) begin
+            for (int j = 12; j > 0; j--) begin
+                if (same[i][j] & ~(served[i] | served[j])) begin //i shouldn't have 144 ffs
+                    served[i] <= 1'b1;
+                    served[j] <= 1'b1;
+                    cyc_line  <= CMP_addr[i][29:4];
+                end
+            end
+        end
+    end : GEN
 endmodule
