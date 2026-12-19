@@ -7,6 +7,9 @@ module IC (
     input logic [4:0]  PACK_PC,
     input logic fetch_vld,
 
+    input logic [0:0]  CODE_new,
+    input logic [25:0] CODE_data,
+
     output logic [31:0]  IC_instr, //MM_instr, IC stands for integrated circuit and i see, so thats a nice pun wait d cache would be DC holy shit
     output logic IC_hit,
     output logic [4:0]   PACK_IC, //miss machinary allat stuff
@@ -214,6 +217,11 @@ module IC (
             if (refill_last) begin
                 tag_vld[refill_addr[8:3]][refill_BRAM] <= 1'b1;
             end
+            if (CODE_new) begin
+                for (int i = 0; i < 64; i++) begin
+                    tag_vld[i] <= 2'b00;
+                end
+            end
         end
     end : TAG_VALID
 
@@ -373,11 +381,20 @@ module IC (
         end
     end : REQUESTER
 
+    logic [25:0] CODE_base;
+    always_ff @(posedge clk or negedge rst_n) begin : CODE_CODE
+        if (!rst_n) begin
+            CODE_base <= 26'h0;
+        end else if (CODE_new) begin
+            CODE_base <= CODE_data;
+        end
+    end : CODE_CODE
+
     always_ff @(posedge clk) begin : REQ_DATA
         if (req_take) begin
             //no more than 32 on flight request can be issued, simply bc there is no way
             MM_ARB.req_we   <= 1'b0; //not writing anything
-            MM_ARB.req_line <= req_q[req_rd[4:0]][18:0];
+            MM_ARB.req_line <= CODE_base + {7'h0, req_q[req_rd[4:0]][18:0]};
             MM_ARB.req_id   <= req_q[req_rd[4:0]][23:19];
             MM_ARB.wr_data  <= 64'hDeadD_BeeF; //worthy 24ffs
         end

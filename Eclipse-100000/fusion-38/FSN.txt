@@ -50,7 +50,10 @@ float     |     int
 11 : round (ties to even)
 
 //Memory
-32MB, 32-bit words only, 23-bit word address. Pixels are RGB565, 2 per word.
+4GB, 32-bit words only, 30-bit word address.
+Code addresses (PC, branch targets) are 23-bit and relative unsigned to CODE_base(so CODE_base + whatever), so a kernel is at most 32MB which is 8million 32bit instructoins, should be plenty
+CODE_base is a 26-bit line number (64 bytes), MM sets it before launching the kernel, which also clears IC.
+Pixels are RGBA8888, 1 per word, R = [31:24], A = [7:0].
 
 FMA <<==
 [31:29] 000

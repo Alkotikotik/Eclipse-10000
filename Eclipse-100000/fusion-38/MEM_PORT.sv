@@ -3,7 +3,7 @@
 //them in bundles, hopefully that would be useful.
 interface MEM_PORT;
     logic [0:0]  req, req_we, req_awck;
-    logic [18:0] req_line;
+    logic [25:0] req_line;
     logic [4:0]  req_id;
 
     logic [0:0]  wr_next;
