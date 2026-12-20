@@ -77,19 +77,27 @@ module COAL (
     //FIFO for reqs, since they can be issued faster than coal can handle them.
     //I chose depth 32 bc its simply minimum LUTRAM depth and it should be
     //plenty, maybe even overkill, but hey ill take it.
-    (* ram_style = "distributed" *) logic [11:0][31:0] Q_Q [0:31]; //lowkey aura var name
-    (* ram_style = "distributed" *) logic [11:0] Q_msk [0:31];
-    (* ram_style = "distributed" *) logic [15:0] Q_tag [0:31];
-    (* ram_style = "distributed" *) logic [11:0][31:0] Q_data [0:31];
+    //Dude like why the hell does vivado treat ram_style as a suggestion?
+    //It must be a hard error, i excplicetly wrote ram_style = "distributed"
+    //And vivado just sends me one warning i lost in 100nds of others.
+    //Wait there is a way to make it a hard error, nice
+    (* ram_style = "distributed" *) logic [383:0] Q_Q    [0:31]; //lowkey aura var name
+    (* ram_style = "distributed" *) logic [11:0]  Q_msk  [0:31];
+    (* ram_style = "distributed" *) logic [15:0]  Q_tag  [0:31];
+    (* ram_style = "distributed" *) logic [383:0] Q_data [0:31];
 
     logic  GEN_done, Q_emp, Q_pop;
     logic  [5:0] Q_hQ, Q_tQ; //head and tail
     logic  OUT_take;
+    logic  CMP_vld, CMP_pop;
+    logic  [11:0][31:0] Q_head;
+    assign Q_head = Q_Q[Q_tQ[4:0]];
 
     always_comb begin : Q_Q_Q
-        Q_emp = Q_hQ == Q_tQ;
+        Q_emp    = Q_hQ == Q_tQ;
         OUT_take = ~COAL_vld | COAL_awck;
-        Q_pop = GEN_done & ~Q_emp & OUT_take;
+        CMP_pop  = CMP_vld & GEN_done & OUT_take;
+        Q_pop    = ~Q_emp & (~CMP_vld | CMP_pop);
     end : Q_Q_Q
 
     always_ff @(posedge clk) begin : Q_WR
@@ -127,8 +135,8 @@ module COAL (
             for (int i = 0; i < 12; i++) begin
                 same[i][i] <= 1'b1;
                 for (int j = i + 1; j < 12; j++) begin
-                    same[i][j] <= (Q_Q[Q_tQ[4:0]][i][29:4] == Q_Q[Q_tQ[4:0]][j][29:4]);
-                    same[j][i] <= (Q_Q[Q_tQ[4:0]][i][29:4] == Q_Q[Q_tQ[4:0]][j][29:4]);
+                    same[i][j] <= (Q_head[i][29:4] == Q_head[j][29:4]);
+                    same[j][i] <= (Q_head[i][29:4] == Q_head[j][29:4]);
                 end
             end
         end
@@ -136,42 +144,102 @@ module COAL (
 
     logic [11:0][31:0] CMP_addr, CMP_data;
     logic [15:0] CMP_tag;
+    logic [11:0] CMP_msk;
     always_ff @(posedge clk) begin : CMP_CRRY
         if (Q_pop) begin
-            CMP_addr <= Q_Q[Q_tQ[4:0]]; //does this work?
+            CMP_addr <= Q_head; //does this work?
             CMP_data <= Q_data[Q_tQ[4:0]];
             CMP_tag  <= Q_tag [Q_tQ[4:0]];
+            CMP_msk  <= Q_msk [Q_tQ[4:0]];
         end
     end : CMP_CRRY
 
-    logic CMP_vld;
     always_ff @(posedge clk or negedge rst_n) begin : CMP_RST
         if (!rst_n) begin
             CMP_vld <= 1'b0;
         end else if (Q_pop) begin
             CMP_vld <= 1'b1;
-        end else if (GEN_done & OUT_take) begin
+        end else if (CMP_pop) begin
             CMP_vld <= 1'b0;
         end
     end : CMP_RST
 
-    //=> GEN (Generate) <=//
-    //Generate the final lines, lower are bias again and surely this isn't
+    //=> LEAD (Leaders) <=//
+    //Find leaders in that cycle and use them in the next one, as i assumed it
+    //doesn't fit into the same cycle. Next time i gotta test actually,
+    //actually why didn't i test it now this time?
     //And yeah this is the same hot pick i use like everywhere
-    logic [11:0] waiting, pick, merged;
+    //ldrs is 1 for all lanes that still needs to be issued, i mean not issued
+    //but ykwim
+    logic [11:0] ldrs;
+    logic [0:0]  one_line;
+    always_comb begin : FIND_LDRS
+        ldrs     = CMP_msk;
+        one_line = 1'b1;
+        for (int i = 0; i < 12; i++) begin
+            for (int j = 0; j < i; j++) begin
+                ldrs[i]  = ldrs[i]  & ~(CMP_msk[j] & same[j][i]);
+                one_line = one_line & ~(CMP_msk[i] & CMP_msk[j] & ~same[j][i]);
+            end
+        end
+    end : FIND_LDRS
+
+    logic [11:0] LEAD_ldrs, pick;
+    always_ff @(posedge clk or negedge rst_n) begin : LEAD_LDR
+        if (!rst_n) begin
+            LEAD_ldrs <= 12'h0;
+            GEN_done  <= 1'b1;
+        end else if (CMP_pop) begin
+            LEAD_ldrs <= ldrs;
+            GEN_done  <= one_line;
+        end else if (OUT_take) begin
+            LEAD_ldrs <= LEAD_ldrs & ~pick;
+            //Well i glad i did popcount manually in xmum, or maybe not
+            //I didn't even know sv had such a macros, and popcount too, that
+            //nice ig.
+            GEN_done  <= $countones(LEAD_ldrs) <= 2;
+        end
+    end : LEAD_LDR
+
+    logic [0:0] LEAD_vld;
+    always_ff @(posedge clk or negedge rst_n) begin : LEAD_RST
+        if (!rst_n) begin
+            LEAD_vld <= 1'b0;
+        end else if (CMP_pop) begin
+            LEAD_vld <= 1'b1;
+        end else if (GEN_done & OUT_take) begin
+            LEAD_vld <= 1'b0;
+        end
+    end : LEAD_RST
+
+    logic [11:0][11:0] LEAD_same;
+    logic [11:0][31:0] LEAD_addr, LEAD_data;
+    logic [15:0] LEAD_tag;
+    always_ff @(posedge clk) begin : LEAD_CRRY
+        if (CMP_pop) begin
+            LEAD_same <= same;
+            LEAD_addr <= CMP_addr;
+            LEAD_data <= CMP_data;
+            LEAD_tag  <= CMP_tag;
+        end
+    end : LEAD_CRRY
+
+    //=> GEN (Generate) <=//
+    //Generate the final lines.
+    //And pick actualy picks the lanes to generate
+    logic [11:0] waiting, merged;
     logic [25:0] pick_line;
     always_comb begin : PICK_LANE
         waiting   = ~served;
-        pick      = waiting & (~waiting + 12'h1);
+        pick      = LEAD_ldrs & (~LEAD_ldrs + 12'h1);
         merged    = 12'h0;
         pick_line = 26'h0;
         for (int i = 0; i < 12; i++) begin
-            merged    = merged    | (same[i] & {12{pick[i]}});
-            pick_line = pick_line | (CMP_addr[i][29:4] & {26{pick[i]}});
+            merged    = merged    | (LEAD_same[i] & {12{pick[i]}});
+            pick_line = pick_line | (LEAD_addr[i][29:4] & {26{pick[i]}});
         end
     end : PICK_LANE
 
-    assign GEN_done = ~|(waiting & ~merged); //should go off immediately
     always_ff @(posedge clk or negedge rst_n) begin : GEN
         if (!rst_n) begin
             served <= 12'hFFF;
@@ -179,19 +247,21 @@ module COAL (
             if (OUT_take & |waiting) begin
                 cyc_line <= pick_line;
             end
-            if (Q_pop) begin
-                served <= ~Q_msk[Q_tQ[4:0]]; //thats really nice
+            if (CMP_pop) begin
+                served <= ~CMP_msk; //thats really nice
             end else if (OUT_take) begin
                 served <= served | merged;
             end
         end
     end : GEN
 
+    //=> OUT (Output) <=//
+    //Just a final output, ofc for thee path
     always_ff @(posedge clk or negedge rst_n) begin : OUT
         if (!rst_n) begin
             COAL_vld <= 1'b0;
         end else if (OUT_take) begin
-            COAL_vld <= CMP_vld;
+            COAL_vld <= LEAD_vld;
         end
     end : OUT
 
@@ -199,10 +269,10 @@ module COAL (
         if (OUT_take) begin
             COAL_lmsk <= merged & waiting;
             COAL_last <= GEN_done;
-            {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= CMP_tag;
+            {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= LEAD_tag;
             for (int i = 0; i < 12; i++) begin
-                COAL_addrlo[i] <= CMP_addr[i][3:0];
-                COAL_data  [i] <= CMP_data[i];
+                COAL_addrlo[i] <= LEAD_addr[i][3:0];
+                COAL_data  [i] <= LEAD_data[i];
             end
         end
     end : OUT_CRRY
