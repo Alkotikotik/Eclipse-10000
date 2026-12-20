@@ -10,22 +10,34 @@ module tb;
     logic [31:0] ras [0:11];
     logic [13:0] imm14;
     logic [11:0] mem_msk;
-    logic [1:0]  mem_op;
+    logic [2:0]  mem_op;
     logic [31:0] mem_data [0:11];
 
     logic [4:0]  mem_PACK;
     logic [5:0]  mem_rd;
+    logic [1:0]  mem_slot;
     logic [0:0]  new_mem;
 
     logic [11:0] served;
     logic Q_Q_full;
 
+    logic COAL_awck = 1; //for now
     logic [25:0] cyc_line;
+
+    logic COAL_vld;
+    logic [11:0] COAL_lmsk;
+    logic [3:0]  COAL_addrlo [0:11];
+    logic COAL_last;
+    logic [2:0]  COAL_op;
+    logic [31:0] COAL_data [0:11];
+    logic [4:0]  COAL_PACK;
+    logic [5:0]  COAL_rd;
+    logic [1:0]  COAL_slot;
 
     COAL dut(.*);
 
     always @(negedge clk) begin
-        $display("t=%4t served=%b line=%h tQ=%0d", $time, served, cyc_line, dut.Q_tQ);
+        $display("t=%4t served=%b line=%h tQ=%0d valid=%b addrlo=%0d", $time, served, cyc_line, dut.Q_tQ, COAL_vld, COAL_addrlo);
     end
 
     initial begin

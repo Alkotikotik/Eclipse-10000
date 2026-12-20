@@ -26,12 +26,27 @@ module COAL (
 
     input logic [4:0]  mem_PACK,
     input logic [5:0]  mem_rd,
+    input logic [1:0]  mem_slot, //thats for dep shenanigans, btw i might expand dep to 4 later
     input logic [0:0]  new_mem,
 
+    //to SAM
     output logic [11:0] served, //whether served to line or not yet
     output logic Q_Q_full,
 
-    output logic [25:0] cyc_line //outputs one line per cycle
+    //from whatever
+    input logic COAL_awck,
+
+    //to whatever
+    output logic [25:0] cyc_line,    //outputs one line per cycle
+    output logic [0:0]  COAL_vld,
+    output logic [11:0] COAL_lmsk, //lane mask
+    output logic [3:0]  COAL_addrlo [0:11],
+    output logic [0:0]  COAL_last, //GEN_done sequential
+    output logic [2:0]  COAL_op,  //through Q
+    output logic [31:0] COAL_data   [0:11], //through Q too
+    output logic [4:0]  COAL_PACK,
+    output logic [5:0]  COAL_rd,
+    output logic [1:0]  COAL_slot
 );
 
     //=> ADDR (Adder of Addresses) <=//
@@ -47,9 +62,15 @@ module COAL (
 
     logic ADDR_new;
     logic [11:0] ADDR_msk;
+    logic [15:0] ADDR_tag;
+    logic [11:0][31:0] ADDR_data;
     always_ff @(posedge clk) begin : ADDR_CRRY
         ADDR_new <= new_mem;
         ADDR_msk <= mem_msk;
+        ADDR_tag <= {mem_op, mem_PACK, mem_rd, mem_slot};
+        for (int i = 0; i < 12; i++) begin
+            ADDR_data[i] <= mem_data[i];
+        end
     end : ADDR_CRRY
 
     //=> Q (Queue) <=//
@@ -58,16 +79,25 @@ module COAL (
     //plenty, maybe even overkill, but hey ill take it.
     (* ram_style = "distributed" *) logic [11:0][31:0] Q_Q [0:31]; //lowkey aura var name
     (* ram_style = "distributed" *) logic [11:0] Q_msk [0:31];
+    (* ram_style = "distributed" *) logic [15:0] Q_tag [0:31];
+    (* ram_style = "distributed" *) logic [11:0][31:0] Q_data [0:31];
 
     logic  GEN_done, Q_emp, Q_pop;
     logic  [5:0] Q_hQ, Q_tQ; //head and tail
-    assign Q_emp = Q_hQ == Q_tQ;
-    assign Q_pop = GEN_done & ~Q_emp;
+    logic  OUT_take;
+
+    always_comb begin : Q_Q_Q
+        Q_emp = Q_hQ == Q_tQ;
+        OUT_take = ~COAL_vld | COAL_awck;
+        Q_pop = GEN_done & ~Q_emp & OUT_take;
+    end : Q_Q_Q
 
     always_ff @(posedge clk) begin : Q_WR
         if (ADDR_new) begin
-            Q_Q  [Q_hQ[4:0]] <= ADDR_addr;
-            Q_msk[Q_hQ[4:0]] <= ADDR_msk;
+            Q_Q  [Q_hQ[4:0]]  <= ADDR_addr;
+            Q_msk[Q_hQ[4:0]]  <= ADDR_msk;
+            Q_tag[Q_hQ[4:0]]  <= ADDR_tag;
+            Q_data[Q_hQ[4:0]] <= ADDR_data;
         end
     end : Q_WR
 
@@ -104,12 +134,26 @@ module COAL (
         end
     end : CMP
 
-    logic [11:0][31:0] CMP_addr;
+    logic [11:0][31:0] CMP_addr, CMP_data;
+    logic [15:0] CMP_tag;
     always_ff @(posedge clk) begin : CMP_CRRY
         if (Q_pop) begin
             CMP_addr <= Q_Q[Q_tQ[4:0]]; //does this work?
+            CMP_data <= Q_data[Q_tQ[4:0]];
+            CMP_tag  <= Q_tag [Q_tQ[4:0]];
         end
     end : CMP_CRRY
+
+    logic CMP_vld;
+    always_ff @(posedge clk or negedge rst_n) begin : CMP_RST
+        if (!rst_n) begin
+            CMP_vld <= 1'b0;
+        end else if (Q_pop) begin
+            CMP_vld <= 1'b1;
+        end else if (GEN_done & OUT_take) begin
+            CMP_vld <= 1'b0;
+        end
+    end : CMP_RST
 
     //=> GEN (Generate) <=//
     //Generate the final lines, lower are bias again and surely this isn't
@@ -127,21 +171,40 @@ module COAL (
         end
     end : PICK_LANE
 
+    assign GEN_done = ~|(waiting & ~merged); //should go off immediately
     always_ff @(posedge clk or negedge rst_n) begin : GEN
         if (!rst_n) begin
             served <= 12'hFFF;
         end else begin
-            if (|waiting) begin
+            if (OUT_take & |waiting) begin
                 cyc_line <= pick_line;
             end
             if (Q_pop) begin
                 served <= ~Q_msk[Q_tQ[4:0]]; //thats really nice
-            end else begin
+            end else if (OUT_take) begin
                 served <= served | merged;
             end
         end
     end : GEN
 
-    assign GEN_done = ~|(waiting & ~merged); //should go off immediately
+    always_ff @(posedge clk or negedge rst_n) begin : OUT
+        if (!rst_n) begin
+            COAL_vld <= 1'b0;
+        end else if (OUT_take) begin
+            COAL_vld <= CMP_vld;
+        end
+    end : OUT
+
+    always_ff @(posedge clk) begin : OUT_CRRY
+        if (OUT_take) begin
+            COAL_lmsk <= merged & waiting;
+            COAL_last <= GEN_done;
+            {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= CMP_tag;
+            for (int i = 0; i < 12; i++) begin
+                COAL_addrlo[i] <= CMP_addr[i][3:0];
+                COAL_data  [i] <= CMP_data[i];
+            end
+        end
+    end : OUT_CRRY
 
 endmodule
