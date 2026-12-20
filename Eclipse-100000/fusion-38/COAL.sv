@@ -29,22 +29,57 @@ module COAL (
     input logic [0:0]  new_mem,
 
     output logic [11:0] served, //whether served to line or not yet
+    output logic Q_Q_full,
+
     output logic [25:0] cyc_line //outputs one line per cycle
 );
 
     //=> ADDR (Adder of Addresses) <=//
     //peak name honestly
-    logic [31:0] ADDR_addr [0:11];
-    logic new_ahah;
+    logic [11:0][31:0] ADDR_addr;
     always_ff @(posedge clk) begin : ADDR
-        new_ahah <= 1'b0;
-        if (new_mem & &served) begin
-            new_ahah <= 1'b1;
+        if (new_mem) begin
             for (int a = 0; a < 12; a++) begin
                 ADDR_addr[a] <= ras[a] + {{18{imm14[13]}}, imm14};
             end
         end
     end : ADDR
+
+    logic ADDR_new;
+    logic [11:0] ADDR_msk;
+    always_ff @(posedge clk) begin : ADDR_CRRY
+        ADDR_new <= new_mem;
+        ADDR_msk <= mem_msk;
+    end : ADDR_CRRY
+
+    //=> Q (Queue) <=//
+    //FIFO for reqs, since they can be issued faster than coal can handle them.
+    //I chose depth 32 bc its simply minimum LUTRAM depth and it should be
+    //plenty, maybe even overkill, but hey ill take it.
+    (* ram_style = "distributed" *) logic [11:0][31:0] Q_Q [0:31]; //lowkey aura var name
+
+    (* ram_style = "distributed" *) logic [11:0] Q_msk [0:31];
+
+    logic  GEN_done;
+    logic [4:0] Q_hQ, Q_tQ; //head and tail
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            Q_hQ <= 5'h0;
+            Q_tQ <= 5'h0;
+        end else begin
+            if (ADDR_new) begin
+                Q_Q[Q_hQ] <= ADDR_addr;
+                Q_msk[Q_hQ] <= ADDR_msk;
+                Q_hQ <= Q_hQ + 5'h1;
+                if (Q_hQ == 5'd30) begin
+                    Q_Q_full <= 1'b1;
+                end
+            end
+            if (GEN_done) begin
+                Q_tQ <= Q_tQ - 5'h1;
+            end
+        end
+    end
 
     //=> CMP (Compare) <=//
     //Compare all the addresses to potentially merge them
@@ -52,20 +87,24 @@ module COAL (
     //comparisons instead of 144, ill still have 144 ffs bc why not
     logic [11:0][11:0] same; //1 if lane's i line is equal to lane's j line
     always_ff @(posedge clk) begin : CMP
-        for (int i = 0; i < 12; i++) begin
-            same[i][i] <= 1'b1;
-            for (int j = i + 1; j < 12; j++) begin
-                same[i][j] <= (ADDR_addr[i][29:4] == ADDR_addr[j][29:4]);
-                same[j][i] <= (ADDR_addr[i][29:4] == ADDR_addr[j][29:4]);
+        if (GEN_done) begin //i don't think it fits
+            for (int i = 0; i < 12; i++) begin
+                same[i][i] <= 1'b1;
+                for (int j = i + 1; j < 12; j++) begin
+                    same[i][j] <= (Q_Q[Q_tQ][i][29:4] == Q_Q[Q_tQ][j][29:4]);
+                    same[j][i] <= (Q_Q[Q_tQ][i][29:4] == Q_Q[Q_tQ][j][29:4]);
+                end
             end
         end
     end : CMP
 
-    logic [31:0] CMP_addr [0:11];
+    logic [11:0][31:0] CMP_addr;
+    logic [11:0] CMP_msk;
     logic CMP_new;
     always_ff @(posedge clk) begin : CMP_CRRY
         CMP_addr <= ADDR_addr; //does this work?
-        CMP_new <= new_ahah;
+        CMP_msk  <= Q_msk[Q_tQ];
+        CMP_new <= ADDR_new;
     end : CMP_CRRY
 
     //=> GEN (Generate) <=//
@@ -84,7 +123,7 @@ module COAL (
         end
     end : PICK_LANE
 
-    always_ff @(posedge clk) begin : GEN
+    always_ff @(posedge clk or negedge rst_n) begin : GEN
         if (!rst_n) begin
             served <= 12'hFFF;
         end else begin
@@ -94,6 +133,12 @@ module COAL (
                 served   <= served | merged;
                 cyc_line <= pick_line;
             end
+            if (GEN_done) begin
+                served <= 12'h000;
+            end
         end
     end : GEN
+
+    assign GEN_done = &served; //should go off immediately
+
 endmodule
