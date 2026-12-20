@@ -88,15 +88,15 @@ module COAL (
 
     logic  GEN_done, Q_emp, Q_pop;
     logic  [5:0] Q_hQ, Q_tQ; //head and tail
-    logic  OUT_take;
+    logic  GEN_take;
     logic  CMP_vld, CMP_pop;
     logic  [11:0][31:0] Q_head;
     assign Q_head = Q_Q[Q_tQ[4:0]];
 
     always_comb begin : Q_Q_Q
         Q_emp    = Q_hQ == Q_tQ;
-        OUT_take = ~COAL_vld | COAL_awck;
-        CMP_pop  = CMP_vld & GEN_done & OUT_take;
+        GEN_take = ~COAL_vld | COAL_awck;
+        CMP_pop  = CMP_vld & GEN_done & GEN_take;
         Q_pop    = ~Q_emp & (~CMP_vld | CMP_pop);
     end : Q_Q_Q
 
@@ -192,7 +192,7 @@ module COAL (
         end else if (CMP_pop) begin
             LEAD_ldrs <= ldrs;
             GEN_done  <= one_line;
-        end else if (OUT_take) begin
+        end else if (GEN_take) begin
             LEAD_ldrs <= LEAD_ldrs & ~pick;
             //Well i glad i did popcount manually in xmum, or maybe not
             //I didn't even know sv had such a macros, and popcount too, that
@@ -207,7 +207,7 @@ module COAL (
             LEAD_vld <= 1'b0;
         end else if (CMP_pop) begin
             LEAD_vld <= 1'b1;
-        end else if (GEN_done & OUT_take) begin
+        end else if (GEN_done & GEN_take) begin
             LEAD_vld <= 1'b0;
         end
     end : LEAD_RST
@@ -244,29 +244,28 @@ module COAL (
         if (!rst_n) begin
             served <= 12'hFFF;
         end else begin
-            if (OUT_take & |waiting) begin
+            if (GEN_take & |waiting) begin
                 cyc_line <= pick_line;
             end
             if (CMP_pop) begin
                 served <= ~CMP_msk; //thats really nice
-            end else if (OUT_take) begin
+            end else if (GEN_take) begin
                 served <= served | merged;
             end
         end
     end : GEN
 
-    //=> OUT (Output) <=//
-    //Just a final output, ofc for thee path
-    always_ff @(posedge clk or negedge rst_n) begin : OUT
+    always_ff @(posedge clk or negedge rst_n) begin : GEN_VLD
         if (!rst_n) begin
             COAL_vld <= 1'b0;
-        end else if (OUT_take) begin
+        end else if (GEN_take) begin
             COAL_vld <= LEAD_vld;
         end
-    end : OUT
+    end : GEN_VLD
 
-    always_ff @(posedge clk) begin : OUT_CRRY
-        if (OUT_take) begin
+    //Technically CRRY is valid here since it CRRYs it to the next module
+    always_ff @(posedge clk) begin : GEN_CRRY
+        if (GEN_take) begin
             COAL_lmsk <= merged & waiting;
             COAL_last <= GEN_done;
             {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= LEAD_tag;
@@ -275,6 +274,5 @@ module COAL (
                 COAL_data  [i] <= LEAD_data[i];
             end
         end
-    end : OUT_CRRY
-
+    end : GEN_CRRY
 endmodule
