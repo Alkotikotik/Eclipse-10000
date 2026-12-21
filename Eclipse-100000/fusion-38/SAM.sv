@@ -438,8 +438,8 @@ module SAM (
     logic  [31:0] PREISS_winner, iss_win;
     logic  [0:0]  PREISS_any;
     logic  [0:0]  XMUT_ph, XMUT_open, ATAN_open;
-    logic  [17:0] XMUT_rsv;
-    logic  [17:0] WB_blkout;
+    logic  [19:0] XMUT_rsv;
+    logic  [19:0] WB_blkout;
     logic  [31:0] PACKs_blkout;
     logic  [31:0] PACKs_rdy, rdy_nxt, rdy_fill, blkout_nxt;
     logic  [1:0]  rdy_used [0:31];
@@ -523,15 +523,15 @@ module SAM (
     assign ATAN_iss = issued & win_ATAN;
     always_ff @(posedge clk or negedge rst_n) begin : XMUT_RSV
         if (!rst_n) begin
-            XMUT_rsv  <= 18'h0;
+            XMUT_rsv  <= 20'h0;
             XMUT_ph   <= 1'b0;
             XMUT_open <= 1'b0;
             ATAN_open <= 1'b0;
         end else begin
-            XMUT_rsv  <= {1'b0, XMUT_rsv[17:1]} | ({18{XMUT_iss}} & 18'h0001F) | ({18{ATAN_iss}} & 18'h3F000);
+            XMUT_rsv  <= {1'b0, XMUT_rsv[19:1]} | ({20{XMUT_iss}} & 20'h0007F) | ({20{ATAN_iss}} & 20'hFFC00);
             XMUT_ph   <= ~XMUT_ph;
             XMUT_open <= XMUT_ph & ~XMUT_iss & ~|XMUT_rsv[7:2];
-            ATAN_open <= XMUT_ph & ~XMUT_iss & ~|XMUT_rsv[7:2] & ~|XMUT_rsv[17:15];
+            ATAN_open <= XMUT_ph & ~XMUT_iss & ~|XMUT_rsv[7:2] & ~|XMUT_rsv[19:17];
         end
     end : XMUT_RSV
 
@@ -882,7 +882,7 @@ module SAM (
         UNIF[2]  = 32'h0000_0002; //50 int 2
         UNIF[3]  = 32'h0000_0004; //51 int 4
         UNIF[4]  = 32'h0000_0008; //52 int 8
-        UNIF[5]  = 32'h0000_000C; //53 int 12
+        UNIF[5]  = 32'h0000_0010; //53 int 16, total number of lanes
         UNIF[6]  = 32'h0000_00FF; //54 int 255
         UNIF[7]  = 32'h0000_FFFF; //55 int 0xFFFF
         UNIF[8]  = 32'h0000_001F; //56 int 31
@@ -1238,9 +1238,9 @@ module SAM (
     //issue, thats it, no collision
     always_ff @(posedge clk or negedge rst_n) begin : BLKOUT
         if (!rst_n) begin
-            WB_blkout <= 18'h0;
+            WB_blkout <= 20'h0;
         end else begin
-            WB_blkout <= {1'b0, WB_blkout[17:1]} | {DRN_new & (REG_instr[4:1] == 4'b0101), 12'h0, DRN_new & (REG_instr[4:1] != 4'b0101), 4'h0};
+            WB_blkout <= {1'b0, WB_blkout[19:1]} | {DRN_new & (REG_instr[4:1] == 4'b0101), 12'h0, DRN_new & (REG_instr[4:1] != 4'b0101), 6'h0};
         end
     end : BLKOUT
 
