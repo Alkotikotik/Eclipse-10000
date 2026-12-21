@@ -28,14 +28,14 @@ module COAL (
     //{load/store, op}
     //if mem_op[2]
     //  00: ARNA stack
-    //  01: DC
+    //  01: ARNA heap
     //  10: UC
-    //  11: ARNA heap
+    //  11: DC
     //else
     //  00: ARNA stack
-    //  01: PCIe
+    //  01: ARNA heap
     //  10: UC
-    //  11: ARNA heap
+    //  11: PCIe
     input logic [2:0]  mem_op,
     input logic [31:0] mem_data [0:11], //for stores
 

@@ -31,11 +31,16 @@ module SAM (
     input logic new_lch,
     input logic [22:0] PC_lch,
     input logic [31:0] ln, //launch number, nice pun
-    input logic [11:0] lch_msk,
+    input logic [15:0] lch_msk,
 
     output logic lch_awck,
     output logic SAM_chillin
 );
+    //Before we start i want to clarify that i just switched to 16 lanes from
+    //12, hell yeah i never liked 12anyways, and im super happy about it.
+    //Nontheless there are some leftovers of 12 lanes somewhere probably so if
+    //you see them just know that
+
     //=> PREISS / FILL (Pre-Issue / Fill) <=//
     //Obviosely full issuer didn't fit into ISS, as expected.
     //So new PREISS stage, here i find the winner and issue only next cycle.
@@ -67,13 +72,13 @@ module SAM (
     logic [8:0]  RF_raddr [0:2];
     logic [8:0]  RF_waddr [0:2];
     logic [0:0]  RF_we    [0:2]; //holy moly its legal
-    logic [11:0] RF_wmsk;
-    logic [31:0] RF_wdata  [0:11][0:2];
-    logic [31:0] PACK_regs [0:11][0:2];
-    logic [31:0] PACK_rdata[0:11][0:2];
+    logic [15:0] RF_wmsk;
+    logic [31:0] RF_wdata  [0:15][0:2];
+    logic [31:0] PACK_regs [0:15][0:2];
+    logic [31:0] PACK_rdata[0:15][0:2];
     genvar lane, bank;
     generate
-        for (lane = 0; lane < 12; lane++) begin : LANE
+        for (lane = 0; lane < 16; lane++) begin : LANE
             for (bank = 0; bank < 3; bank++) begin : BANK
                 (* ram_style = "block" *) logic [31:0] RF [0:511];
                 always_ff @(posedge clk) begin : W_R //world record
@@ -102,7 +107,7 @@ module SAM (
     //Yup i moved bunch of stuff to LUTRAM, it saves like 900LUTs, i love
     //lutram actually.
     (* ram_style = "distributed" *) logic [31:0] PACKs_instrs  [0:31];
-    (* ram_style = "distributed" *) logic [11:0] PACKs_msks    [0:31];     //valid/invalid mask for each GUCH for divergence
+    (* ram_style = "distributed" *) logic [15:0] PACKs_msks    [0:31];     //valid/invalid mask for each GUCH for divergence
     (* ram_style = "distributed" *) logic [5:0]  PACKs_waitra  [0:31]; //registers for waiting PACKs
     (* ram_style = "distributed" *) logic [5:0]  PACKs_waitrb  [0:31];
     (* ram_style = "distributed" *) logic [5:0]  PACKs_waitrc  [0:31];
@@ -111,12 +116,12 @@ module SAM (
     (* ram_style = "distributed" *) logic [22:0] PACKs_ret     [0:255]; //8return addresses per PACK
     PACK_sts     PACKs_sts     [0:31];    //states: free / needs fetch / instr buffered
     logic [22:0] PACKs_PCs     [0:31];
-    logic [5:0]  cnt_rd [0:11]; //6bit cnt per lane, only if cnt is 0; lane is active
+    logic [5:0]  cnt_rd [0:15]; //6bit cnt per lane, only if cnt is 0; lane is active
     logic [1:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
     logic [1:0][5:0] PACKs_rds [0:31];  //2 rds i've been talking about
     logic [1:0]  PACKs_blk     [0:31]; //2 per pack, whether instr was loaded or blocked
     logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
-    logic [11:0] PACKs_trus    [0:31];
+    logic [15:0] PACKs_trus    [0:31];
     logic [1:0]  PACKs_cnfq    [0:31];
     logic [31:0] PACKs_isXMUT, PACKs_isATAN, PACKs_isCF;
     logic [31:0] PACKs_iws; //one bit per PACK to indicate whether it waits on memory or not, rn only for instr mem but ill prolly reuse it for dc too
@@ -130,7 +135,7 @@ module SAM (
     logic [31:0] RSV_pcw, RSV_stw;
     logic [0:0]  RSV_end;
     logic [22:0] RSV_pc;
-    logic [11:0] cnt_sel, cnt_on, cnt_aft;
+    logic [15:0] cnt_sel, cnt_on, cnt_aft;
     logic [0:0]  cnt_jmp;
 
     //just a big mux on operands, every flag i could possibly need(for now)
@@ -232,7 +237,7 @@ module SAM (
     logic [31:0] LCH_hot, LCH_free;
     logic [22:0] LCH_PC;
     logic [31:0] LCH_ln;
-    logic [11:0] LCH_mask;
+    logic [15:0] LCH_mask;
     always_comb begin : FIND_LCH
         LCH_free = 32'h0; //not found
         if (new_lch) begin
@@ -483,7 +488,7 @@ module SAM (
     logic free;
     logic [5:0]  win_a, win_b, win_c, win_rd;
     logic [31:0] win_instr;
-    logic [11:0] win_msk;
+    logic [15:0] win_msk;
     logic [1:0]  win_conf;
     logic [0:0]  win_XMUT, win_ATAN;
     logic [4:0]  win_idx;
@@ -610,7 +615,7 @@ module SAM (
     logic [0:0]  ISS_slot;
     logic [5:0]  ISS_rd;
     logic [31:0] ISS_instr;
-    logic [11:0] ISS_msk;
+    logic [15:0] ISS_msk;
     always_ff @(posedge clk) begin : ISS_CRRY
         if (issued) begin
             PACK_ISS  <= isscomb[4:0];
@@ -742,9 +747,9 @@ module SAM (
     logic [4:0]  INIT_pack;
     logic [5:0]  INIT_rd;
     logic [31:0] INIT_instr;
-    logic [11:0] INIT_msk;
-    logic [5:0]  INIT_cnt [0:11];
-    logic [11:0] INIT_trus;
+    logic [15:0] INIT_msk;
+    logic [5:0]  INIT_cnt [0:15];
+    logic [15:0] INIT_trus;
     logic [22:0] INIT_ret;
     logic [31:0] INIT_hot;
     always_ff @(posedge clk) begin : BIG_INIT
@@ -796,20 +801,20 @@ module SAM (
     //So here happens all cmp logic, and doesn't matter what happens next or
     //before or now, it just does its cmp thing and then frees the pack up
     logic  [5:0] cnt_val;
-    logic  [6:0] cnt_sum [0:11];
-    logic  [5:0] cnt_nxt [0:11];
+    logic  [6:0] cnt_sum [0:15];
+    logic  [5:0] cnt_nxt [0:15];
     assign cnt_val = (INIT_instr[24:23] == 2'b00) ? 6'd2 : {{5{INIT_instr[24]}}, INIT_instr[24] ^ INIT_instr[23]};
 
     //Sum up cnt with PACKs_cnt, and floor to zero if its below zero
     always_comb begin : CNT_FLOOR
-        for (int i = 0; i < 12; i++) begin
+        for (int i = 0; i < 16; i++) begin
             cnt_sum[i] = {1'b0, INIT_cnt[i]} + {cnt_val[5], cnt_val};
             cnt_nxt[i] = (cnt_val[5] & cnt_sum[i][6]) ? 6'h0 : cnt_sum[i][5:0];
         end
     end : CNT_FLOOR
 
     always_comb begin : CNT_SELECT
-        for (int i = 0; i < 12; i++) begin
+        for (int i = 0; i < 16; i++) begin
             cnt_sel[i] = 1'b0;
             unique case (INIT_instr[27:25]) //idk why am i using unique case
                 3'b000: cnt_sel[i] = 1'b1;
@@ -844,7 +849,7 @@ module SAM (
     end : RSV_CRRY
 
     generate
-        for (lane = 0; lane < 12; lane++) begin : CNT_LN
+        for (lane = 0; lane < 16; lane++) begin : CNT_LN
             (* ram_style = "distributed" *) logic [5:0] PACKs_cnt [0:31];
             initial begin
                 for (int k = 0; k < 32; k++) begin
@@ -921,16 +926,16 @@ module SAM (
         const_c <= UNIF[{INIT_efp, INIT_c[3:0]}] | (INIT_islnc ? INIT_ln : 32'h0);
     end
 
-    (* keep = "true" *) logic [0:0] CONST_vanq_a [0:11], CONST_vanq_b [0:11], CONST_vanq_c [0:11];
-    (* keep = "true" *) logic [1:0] CONST_sel_a  [0:11], CONST_sel_b  [0:11], CONST_sel_c  [0:11];
+    (* keep = "true" *) logic [0:0] CONST_vanq_a [0:15], CONST_vanq_b [0:15], CONST_vanq_c [0:15];
+    (* keep = "true" *) logic [1:0] CONST_sel_a  [0:15], CONST_sel_b  [0:15], CONST_sel_c  [0:15];
     logic [0:0]  isGUCH_IDa, isGUCH_IDb, isGUCH_IDc;
     logic [0:0]  CONST_fire, CONST_slot, CONST_abs_a;
     logic [4:0]  CONST_pack;
     logic [5:0]  CONST_rd;
     logic [31:0] CONST_instr;
-    logic [11:0] CONST_msk;
+    logic [15:0] CONST_msk;
     always_ff @(posedge clk) begin
-        for (int i = 0; i < 12; i++) begin
+        for (int i = 0; i < 16; i++) begin
             CONST_vanq_a[i] <= INIT_vanq_a;
             CONST_vanq_b[i] <= INIT_vanq_b;
             CONST_vanq_c[i] <= INIT_vanq_c;
@@ -956,14 +961,14 @@ module SAM (
     //=> REG (Register) <=//
     //Register this shit, for every lane mind you
     //Also bigass decoder for every GUCH signal
-    logic [31:0] a [0:11], b [0:11], c [0:11];
+    logic [31:0] a [0:15], b [0:15], c [0:15];
     logic [0:0]  REG_fire, REG_slot;
     logic [4:0]  REG_pack;
     logic [5:0]  REG_rd;
     logic [31:0] REG_instr;
-    logic [11:0] REG_msk;
+    logic [15:0] REG_msk;
     always_ff @(posedge clk) begin : READ
-        for (int i = 0; i < 12; i++) begin
+        for (int i = 0; i < 16; i++) begin
             if (CONST_vanq_a[i] | &CONST_sel_a[i]) begin
                 unique case (CONST_sel_a[i])
                     2'b00: a[i] <= PACK_rdata[i][0];
@@ -1211,19 +1216,19 @@ module SAM (
     //solution is easy, send atan original ops on 12cycles delay so it arrives
     //just for the atan start.
     logic  [0:0]  DRN_new, DRN_act;
-    logic  [31:0] DRN_a [0:11];
-    logic  [2:0]  DRN_cnt;
+    logic  [31:0] DRN_a [0:15];
+    logic  [3:0]  DRN_cnt;
     logic  [3:0]  DRN_opcode;
     logic  [7:0]  DRN_sh_base;
-    logic  [23:0] DRN_tag;
+    logic  [27:0] DRN_tag;
     assign DRN_new = REG_fire & (REG_instr[31:29] == 3'b010) & (~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]));
     assign DRN_act = |DRN_cnt;
 
     always_ff @(posedge clk or negedge rst_n) begin : DRN_CNT
         if (!rst_n) begin
-            DRN_cnt <= 3'd0;
+            DRN_cnt <= 4'd0;
         end else begin //set, dec or stop
-            DRN_cnt <= DRN_new ? 3'd6 : DRN_act ? DRN_cnt - 3'd1 : 3'd0;
+            DRN_cnt <= DRN_new ? 4'd8 : DRN_act ? DRN_cnt - 4'd1 : 4'd0;
         end
     end : DRN_CNT
 
@@ -1275,12 +1280,12 @@ module SAM (
     end : RDY_PRE
 
     always_ff @(posedge clk) begin : DRN
-        for (int i = 0; i < 10; i++) begin
+        for (int i = 0; i < 14; i++) begin
             DRN_a[i] <= DRN_new ? a[i] : DRN_a[i + 2];
         end //load on new drn
         if (DRN_new) begin
-            DRN_a[10]   <= a[10];
-            DRN_a[11]   <= a[11];
+            DRN_a[14]   <= a[14];
+            DRN_a[15]   <= a[15];
             DRN_opcode  <= XMU_opcode;
             DRN_sh_base <= XMU_sh_base;
             DRN_tag     <= {REG_pack, REG_rd, REG_slot, REG_msk};
@@ -1291,7 +1296,7 @@ module SAM (
     logic [31:0] XMUT_a [0:1];
     logic [3:0]  XMUT_opcode;
     logic [7:0]  XMUT_sh_base;
-    logic [23:0] XMUT_tag;
+    logic [27:0] XMUT_tag;
     logic [31:0] XMUT_dly [0:1][0:11];
     logic [11:0] ATAN_dly;
     always_ff @(posedge clk or negedge rst_n) begin : XMUT_CTRL
@@ -1302,7 +1307,7 @@ module SAM (
             ATAN_dly  <= 12'h0;
         end else begin
             XMUT_atan <= DRN_act & (DRN_opcode == 4'b0101);
-            XMUT_last <= DRN_cnt == 3'd1;
+            XMUT_last <= DRN_cnt == 4'd1;
             XMUT_rpl  <= ATAN_dly[11];
             ATAN_dly  <= {ATAN_dly[10:0], XMUT_atan};
         end
@@ -1323,8 +1328,8 @@ module SAM (
 
     logic [12:0] ATAN_last;
     logic [17:0] XMUT_fin;
-    logic [23:0] ATAN_tag [0:12];
-    logic [23:0] XMUT_tags [0:17];
+    logic [27:0] ATAN_tag [0:12];
+    logic [27:0] XMUT_tags [0:17];
     always_ff @(posedge clk or negedge rst_n) begin : XMUT_VLD
         if (!rst_n) begin
             ATAN_last <= 13'h0;
@@ -1339,7 +1344,7 @@ module SAM (
     //So as im here just decided to do writeback aswell, its cyclic too
     //And different for atan too.
     logic [31:0] XMUT_result [0:1];
-    logic [31:0] DRN_res [0:11];
+    logic [31:0] DRN_res [0:15];
     always_ff @(posedge clk) begin : XMUT_OUT
         ATAN_tag[0]  <= XMUT_tag;
         XMUT_tags[0] <= ATAN_last[12] ? ATAN_tag[12] : XMUT_tag;
@@ -1349,17 +1354,17 @@ module SAM (
         for (int k = 1; k < 18; k++) begin
             XMUT_tags[k] <= XMUT_tags[k - 1];
         end
-        for (int i = 0; i < 10; i++) begin
+        for (int i = 0; i < 14; i++) begin
             DRN_res[i] <= DRN_res[i + 2];
         end
-        DRN_res[10] <= XMUT_result[0];
-        DRN_res[11] <= XMUT_result[1];
+        DRN_res[14] <= XMUT_result[0];
+        DRN_res[15] <= XMUT_result[1];
     end : XMUT_OUT
 
     logic  [0:0]  XMUT_fire, XMUT_slot;
     logic  [4:0]  XMUT_pack;
     logic  [5:0]  XMUT_rd;
-    logic  [11:0] XMUT_msk;
+    logic  [15:0] XMUT_msk;
     assign XMUT_fire = XMUT_fin[17];
     assign {XMUT_pack, XMUT_rd, XMUT_slot, XMUT_msk} = XMUT_tags[17];
 
@@ -1373,8 +1378,8 @@ module SAM (
     //do like it, im a huge fan of it. I don't say that i don't like CPUs tho,
     //in fact I absolutely love them, unsure yet which one i like more between
     //CPUs and GPUs.
-    logic [25:0] wb_tags [0:13];
-    logic [31:0] XMUM_CRRY [0:11][0:11]; //just noticed that it spells x mum lmao
+    logic [29:0] wb_tags [0:13];
+    logic [31:0] XMUM_CRRY [0:15][0:15]; //just noticed that it spells x mum lmao
     logic [0:0]  REG_isGUCH, REG_isXMUM;
     assign REG_isGUCH = (REG_instr[31:29] == 3'b000) | (REG_instr[31:29] == 3'b001) | (REG_instr[31:29] == 3'b100);
     assign REG_isXMUM = (REG_instr[31:29] == 3'b010) & ~(~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]));
@@ -1382,9 +1387,9 @@ module SAM (
     logic [0:0]  wb_fire, wb_xmum;
     logic [4:0]  wb_pack;
     logic [5:0]  wb_rd;
-    logic [11:0] wb_msk;
-    assign {wb_fire, wb_xmum, wb_pack, wb_rd} = wb_tags[13][25:13];
-    assign wb_msk = wb_tags[13][11:0];
+    logic [15:0] wb_msk;
+    assign {wb_fire, wb_xmum, wb_pack, wb_rd} = wb_tags[13][29:17];
+    assign wb_msk = wb_tags[13][15:0];
 
     logic [31:0] wb_done, XMUT_done;
     logic [0:0]  wb_dslot, XMUT_dslot;
@@ -1401,18 +1406,18 @@ module SAM (
         end
 
         for (int k = 0; k < 32; k++) begin
-            wb_done[k]   <= wb_tags[11][25] & ~&wb_tags[11][18:13] & (wb_tags[11][23:19] == 5'(k));
-            XMUT_done[k] <= XMUT_fin[15] & ~&XMUT_tags[15][18:13] & (XMUT_tags[15][23:19] == 5'(k));
+            wb_done[k]   <= wb_tags[11][29] & ~&wb_tags[11][22:17] & (wb_tags[11][27:23] == 5'(k));
+            XMUT_done[k] <= XMUT_fin[15] & ~&XMUT_tags[15][22:17] & (XMUT_tags[15][27:23] == 5'(k));
         end
-        wb_dslot   <= wb_tags[11][12];
-        XMUT_dslot <= XMUT_tags[15][12];
+        wb_dslot   <= wb_tags[11][16];
+        XMUT_dslot <= XMUT_tags[15][16];
 
         for (int i = 0; i < 3; i++) begin
             RF_we[i]    <= XMUT_fire ? (XMUT_rd[5:4] == 2'(i)) : wb_fire & (wb_rd[5:4] == 2'(i));
             RF_waddr[i] <= XMUT_fire ? {XMUT_pack, XMUT_rd[3:0]} : {wb_pack, wb_rd[3:0]};
         end
         RF_wmsk <= XMUT_fire ? XMUT_msk : wb_msk;
-        for (int i = 0; i < 12; i++) begin
+        for (int i = 0; i < 16; i++) begin
             for (int j = 0; j < 3; j++) begin
                 RF_wdata[i][j] <= XMUT_fire ? DRN_res[i] : wb_xmum ? XMUM_CRRY[11][i] : GUCH_result[i];
             end
@@ -1426,11 +1431,11 @@ module SAM (
 
     //=> SHTI (Showtime) <=//
     //Showtime babyy, what a name btw
-    logic [31:0] GUCH_result [0:11];
-    logic [31:0] XMUM_result [0:11];
-    logic [11:0] cmp_tru;
+    logic [31:0] GUCH_result [0:15];
+    logic [31:0] XMUM_result [0:15];
+    logic [15:0] cmp_tru;
     generate
-        for (lane = 0; lane < 12; lane++) begin
+        for (lane = 0; lane < 16; lane++) begin
             GUCH GUCH (
                 .clk(clk),
 
@@ -1452,7 +1457,7 @@ module SAM (
                 .cmp_tru(cmp_tru[lane])
             );
         end
-        for (lane = 0; lane < 12; lane++) begin //6 XMU-Ms per SAM; limited by LUTs(something exciting is coming up, so might expand to 12 soon))) alr i did expand it to twelve, also this comment is getting unreseanably long, which is a bad thing, or a good thing i don't know, but it certainly feels great to type it
+        for (lane = 0; lane < 16; lane++) begin //6 XMU-Ms per SAM; limited by LUTs(something exciting is coming up, so might expand to 12 soon))) alr i did expand it to twelve, also this comment is getting unreseanably long, which is a bad thing, or a good thing i don't know, but it certainly feels great to type it
             XMU_M XMU_M (
                 .clk(clk),
 

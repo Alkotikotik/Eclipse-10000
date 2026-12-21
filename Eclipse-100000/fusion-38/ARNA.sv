@@ -52,6 +52,16 @@ module ARNA (
     //8BRAM36s so each lane can read independently
     (* ram_style = "block" *) logic [31:0][31:0] ARNA [0:15];
 
+    always_comb begin
+        if (COAL_vld) begin
+            if (mem_op[0]) begin //one bit diff is all it takes, thats stack
+                
+            end else begin //thats heap
+
+            end
+        end
+    end
+
 
 
 endmodule
