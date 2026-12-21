@@ -8,6 +8,22 @@ module ARNA (
     //a bigass 32KB fragmented register, hell yeah
     input logic clk,
     input logic rst_n,
+
+    //to COAL
+    output logic COAL_awck,
+
+    //from COAL
+    input logic [25:0] cyc_line,
+    input logic [0:0]  COAL_vld,
+    input logic [11:0] COAL_lmsk,
+    input logic [31:0] COAL_data   [0:11],
+    input logic [3:0]  COAL_addrlo [0:11],
+    input logic [0:0]  COAL_last,
+    input logic [2:0]  COAL_op,
+    input logic [4:0]  COAL_PACK,
+    input logic [5:0]  COAL_rd,
+    input logic [1:0]  COAL_slot
+
 );
 
     //So i had two main ideas: that looks sick btw
@@ -35,6 +51,7 @@ module ARNA (
 
     //8BRAM36s so each lane can read independently
     (* ram_style = "block" *) logic [31:0][31:0] ARNA [0:15];
+
 
 
 endmodule

@@ -21,7 +21,22 @@ module COAL (
     input logic [31:0] ras [0:11],
     input logic [13:0] imm14,
     input logic [11:0] mem_msk,
-    input logic [2:0]  mem_op, //(W/R)ARNA/DC/UC/PCIe
+    //So first of all DC is read-only bc of coherence, if SAM writes something
+    //to memory and other SAM accesses the same memory its gonna be bad, and
+    //it isn't a huge deal bc of arna. Second, UC can load and store.
+    //Third final pixels are written straight to the PCIe
+    //{load/store, op}
+    //if mem_op[2]
+    //  00: ARNA stack
+    //  01: DC
+    //  10: UC
+    //  11: ARNA heap
+    //else
+    //  00: ARNA stack
+    //  01: PCIe
+    //  10: UC
+    //  11: ARNA heap
+    input logic [2:0]  mem_op,
     input logic [31:0] mem_data [0:11], //for stores
 
     input logic [4:0]  mem_PACK,
@@ -40,10 +55,10 @@ module COAL (
     output logic [25:0] cyc_line,    //outputs one line per cycle
     output logic [0:0]  COAL_vld,
     output logic [11:0] COAL_lmsk, //lane mask
+    output logic [31:0] COAL_data   [0:11], //through Q too
     output logic [3:0]  COAL_addrlo [0:11],
     output logic [0:0]  COAL_last, //GEN_done sequential
     output logic [2:0]  COAL_op,  //through Q
-    output logic [31:0] COAL_data   [0:11], //through Q too
     output logic [4:0]  COAL_PACK,
     output logic [5:0]  COAL_rd,
     output logic [1:0]  COAL_slot
