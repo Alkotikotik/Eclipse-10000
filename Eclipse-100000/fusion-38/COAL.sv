@@ -56,6 +56,7 @@ module COAL (
     output logic [0:0]  COAL_vld,
     output logic [15:0] COAL_lmsk, //lane mask
     output logic [31:0] COAL_data   [0:15], //through Q too
+    output logic [15:0] COAL_we,
     output logic [3:0]  COAL_addrlo [0:15],
     output logic [0:0]  COAL_last, //GEN_done sequential
     output logic [2:0]  COAL_op,  //through Q
@@ -103,16 +104,17 @@ module COAL (
 
     logic  GEN_done, Q_emp, Q_pop;
     logic  [5:0] Q_hQ, Q_tQ; //head and tail
-    logic  GEN_take;
+    logic  GEN_take, GEN_vld, SCAGA_take;
     logic  CMP_vld, CMP_pop;
     logic  [15:0][31:0] Q_head;
     assign Q_head = Q_Q[Q_tQ[4:0]];
 
     always_comb begin : Q_Q_Q
-        Q_emp    = Q_hQ == Q_tQ;
-        GEN_take = ~COAL_vld | COAL_awck;
-        CMP_pop  = CMP_vld & GEN_done & GEN_take;
-        Q_pop    = ~Q_emp & (~CMP_vld | CMP_pop);
+        Q_emp      = Q_hQ == Q_tQ;
+        SCAGA_take = ~COAL_vld | COAL_awck;
+        GEN_take   = ~GEN_vld  | SCAGA_take;
+        CMP_pop    = CMP_vld & GEN_done & GEN_take;
+        Q_pop      = ~Q_emp & (~CMP_vld | CMP_pop);
     end : Q_Q_Q
 
     always_ff @(posedge clk) begin : Q_WR
@@ -255,12 +257,13 @@ module COAL (
         end
     end : PICK_LANE
 
+    logic [25:0] GEN_line;
     always_ff @(posedge clk or negedge rst_n) begin : GEN
         if (!rst_n) begin
             served <= 16'hFFFF;
         end else begin
             if (GEN_take & |waiting) begin
-                cyc_line <= pick_line;
+                GEN_line <= pick_line;
             end
             if (CMP_pop) begin
                 served <= ~CMP_msk; //thats really nice
@@ -270,23 +273,31 @@ module COAL (
         end
     end : GEN
 
-    always_ff @(posedge clk or negedge rst_n) begin : GEN_VLD
+    always_ff @(posedge clk or negedge rst_n) begin : GEN_VALID
         if (!rst_n) begin
-            COAL_vld <= 1'b0;
+            GEN_vld <= 1'b0;
         end else if (GEN_take) begin
-            COAL_vld <= LEAD_vld;
+            GEN_vld <= LEAD_vld;
         end
-    end : GEN_VLD
+    end : GEN_VALID
 
+    logic [15:0] GEN_lmsk;
+    logic [0:0]  GEN_last;
+    logic [2:0]  GEN_op;
+    logic [4:0]  GEN_PACK;
+    logic [5:0]  GEN_rd;
+    logic [1:0]  GEN_slot;
+    logic [3:0]  GEN_addrlo [0:15];
+    logic [31:0] GEN_data   [0:15];
     //Technically CRRY is valid here since it CRRYs it to the next module
     always_ff @(posedge clk) begin : GEN_CRRY
         if (GEN_take) begin
-            COAL_lmsk <= merged & waiting;
-            COAL_last <= GEN_done;
-            {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= LEAD_tag;
+            GEN_lmsk <= merged & waiting;
+            GEN_last <= GEN_done;
+            {GEN_op, GEN_PACK, GEN_rd, GEN_slot} <= LEAD_tag;
             for (int i = 0; i < 16; i++) begin
-                COAL_addrlo[i] <= LEAD_addr[i][3:0];
-                COAL_data  [i] <= LEAD_data[i];
+                GEN_addrlo[i] <= LEAD_addr[i][3:0];
+                GEN_data  [i] <= LEAD_data[i];
             end
         end
     end : GEN_CRRY
@@ -301,26 +312,41 @@ module COAL (
     //just forget and read the code.
     //in the COAL i only scatter, and idk why stage is called SCAGA, actually
     //i do know - i like that name.
-
-    logic [25:0] COAL_cycline;
-
-    logic [31:0] COAL_data [0:15];
     always_ff @(posedge clk) begin : SCAGA
-        for (int i = 16; i > 0; i--) begin
-            if (GEN_lmsk[i]) begin
+        if (SCAGA_take) begin
+            COAL_we <= 16'h0;
+            for (int i = 15; i >= 0; i--) begin
                 if (~GEN_op[2]) begin
-                        COAL_data[COAL_addrlo[i]] = GEN_data[i];
-                        COAL_we[i] = 1'b1;
+                    if (GEN_lmsk[i]) begin
+                        COAL_data[~|GEN_op[1:0] ? 4'(i) : GEN_addrlo[i]] <= GEN_data[i];
+                        COAL_we  [~|GEN_op[1:0] ? 4'(i) : GEN_addrlo[i]] <= 1'b1;
                     end
                 end else begin //gather happens on load somewhere prolly
-                    COAL_data[i] <= GEN_data[i];
+                    COAL_data[i] <= GEN_data[i]; //just CRRY
                 end
             end
         end
     end : SCAGA
 
+    always_ff @(posedge clk or negedge rst_n) begin : SCAGA_VLD
+        if (!rst_n) begin
+            COAL_vld <= 1'b0;
+        end else if (SCAGA_take) begin
+            COAL_vld <= GEN_vld;
+        end
+    end : SCAGA_VLD
+
+    //CRRY everything else
     always_ff @(posedge clk) begin : SCAGA_CRRY
-        //CRRY everything else
+        if (SCAGA_take) begin
+            cyc_line  <= GEN_line;
+            COAL_lmsk <= GEN_lmsk;
+            COAL_last <= GEN_last;
+            {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= {GEN_op, GEN_PACK, GEN_rd, GEN_slot};
+            for (int i = 0; i < 16; i++) begin
+                COAL_addrlo[i] <= GEN_addrlo[i];
+            end
+        end
     end : SCAGA_CRRY
 
 endmodule

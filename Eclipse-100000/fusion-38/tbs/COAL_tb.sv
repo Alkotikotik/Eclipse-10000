@@ -33,6 +33,7 @@ module tb;
     logic [4:0]  COAL_PACK;
     logic [5:0]  COAL_rd;
     logic [1:0]  COAL_slot;
+    logic [15:0] COAL_we;
 
     COAL dut(.*);
 
