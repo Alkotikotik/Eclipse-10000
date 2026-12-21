@@ -18,9 +18,9 @@ module COAL (
     input logic rst_n,
 
     //remember that store/loads are ra + imm14, imma add them here
-    input logic [31:0] ras [0:11],
+    input logic [31:0] ras [0:15],
     input logic [13:0] imm14,
-    input logic [11:0] mem_msk,
+    input logic [15:0] mem_msk,
     //So first of all DC is read-only bc of coherence, if SAM writes something
     //to memory and other SAM accesses the same memory its gonna be bad, and
     //it isn't a huge deal bc of arna. Second, UC can load and store.
@@ -37,7 +37,7 @@ module COAL (
     //  10: UC
     //  11: PCIe
     input logic [2:0]  mem_op,
-    input logic [31:0] mem_data [0:11], //for stores
+    input logic [31:0] mem_data [0:15], //for stores
 
     input logic [4:0]  mem_PACK,
     input logic [5:0]  mem_rd,
@@ -45,7 +45,7 @@ module COAL (
     input logic [0:0]  new_mem,
 
     //to SAM
-    output logic [11:0] served, //whether served to line or not yet
+    output logic [15:0] served, //whether served to line or not yet
     output logic Q_Q_full,
 
     //from whatever
@@ -54,9 +54,9 @@ module COAL (
     //to whatever
     output logic [25:0] cyc_line,    //outputs one line per cycle
     output logic [0:0]  COAL_vld,
-    output logic [11:0] COAL_lmsk, //lane mask
-    output logic [31:0] COAL_data   [0:11], //through Q too
-    output logic [3:0]  COAL_addrlo [0:11],
+    output logic [15:0] COAL_lmsk, //lane mask
+    output logic [31:0] COAL_data   [0:15], //through Q too
+    output logic [3:0]  COAL_addrlo [0:15],
     output logic [0:0]  COAL_last, //GEN_done sequential
     output logic [2:0]  COAL_op,  //through Q
     output logic [4:0]  COAL_PACK,
@@ -66,24 +66,24 @@ module COAL (
 
     //=> ADDR (Adder of Addresses) <=//
     //peak name honestly
-    logic [11:0][31:0] ADDR_addr;
+    logic [15:0][31:0] ADDR_addr;
     always_ff @(posedge clk) begin : ADDR
         if (new_mem) begin
-            for (int a = 0; a < 12; a++) begin
+            for (int a = 0; a < 16; a++) begin
                 ADDR_addr[a] <= ras[a] + {{18{imm14[13]}}, imm14};
             end
         end
     end : ADDR
 
     logic ADDR_new;
-    logic [11:0] ADDR_msk;
+    logic [15:0] ADDR_msk;
     logic [15:0] ADDR_tag;
-    logic [11:0][31:0] ADDR_data;
+    logic [15:0][31:0] ADDR_data;
     always_ff @(posedge clk) begin : ADDR_CRRY
         ADDR_new <= new_mem;
         ADDR_msk <= mem_msk;
         ADDR_tag <= {mem_op, mem_PACK, mem_rd, mem_slot};
-        for (int i = 0; i < 12; i++) begin
+        for (int i = 0; i < 16; i++) begin
             ADDR_data[i] <= mem_data[i];
         end
     end : ADDR_CRRY
@@ -96,16 +96,16 @@ module COAL (
     //It must be a hard error, i excplicetly wrote ram_style = "distributed"
     //And vivado just sends me one warning i lost in 100nds of others.
     //Wait there is a way to make it a hard error, nice
-    (* ram_style = "distributed" *) logic [383:0] Q_Q    [0:31]; //lowkey aura var name
-    (* ram_style = "distributed" *) logic [11:0]  Q_msk  [0:31];
+    (* ram_style = "distributed" *) logic [511:0] Q_Q    [0:31]; //lowkey aura var name
+    (* ram_style = "distributed" *) logic [15:0]  Q_msk  [0:31];
     (* ram_style = "distributed" *) logic [15:0]  Q_tag  [0:31];
-    (* ram_style = "distributed" *) logic [383:0] Q_data [0:31];
+    (* ram_style = "distributed" *) logic [511:0] Q_data [0:31];
 
     logic  GEN_done, Q_emp, Q_pop;
     logic  [5:0] Q_hQ, Q_tQ; //head and tail
     logic  GEN_take;
     logic  CMP_vld, CMP_pop;
-    logic  [11:0][31:0] Q_head;
+    logic  [15:0][31:0] Q_head;
     assign Q_head = Q_Q[Q_tQ[4:0]];
 
     always_comb begin : Q_Q_Q
@@ -144,12 +144,12 @@ module COAL (
     //Compare all the addresses to potentially merge them
     //Also this is as symmetrical as age matrix is so i need to do only 66
     //comparisons instead of 144, ill still have 144 ffs bc why not
-    logic [11:0][11:0] same; //1 if lane's i line is equal to lane's j line
+    logic [15:0][15:0] same; //1 if lane's i line is equal to lane's j line
     always_ff @(posedge clk) begin : CMP
         if (Q_pop) begin //i don't think it fits
-            for (int i = 0; i < 12; i++) begin
+            for (int i = 0; i < 16; i++) begin
                 same[i][i] <= 1'b1;
-                for (int j = i + 1; j < 12; j++) begin
+                for (int j = i + 1; j < 16; j++) begin
                     same[i][j] <= (Q_head[i][29:4] == Q_head[j][29:4]);
                     same[j][i] <= (Q_head[i][29:4] == Q_head[j][29:4]);
                 end
@@ -157,9 +157,9 @@ module COAL (
         end
     end : CMP
 
-    logic [11:0][31:0] CMP_addr, CMP_data;
+    logic [15:0][31:0] CMP_addr, CMP_data;
     logic [15:0] CMP_tag;
-    logic [11:0] CMP_msk;
+    logic [15:0] CMP_msk;
     always_ff @(posedge clk) begin : CMP_CRRY
         if (Q_pop) begin
             CMP_addr <= Q_head; //does this work?
@@ -186,12 +186,12 @@ module COAL (
     //And yeah this is the same hot pick i use like everywhere
     //ldrs is 1 for all lanes that still needs to be issued, i mean not issued
     //but ykwim
-    logic [11:0] ldrs;
+    logic [15:0] ldrs;
     logic [0:0]  one_line;
     always_comb begin : FIND_LDRS
         ldrs     = CMP_msk;
         one_line = 1'b1;
-        for (int i = 0; i < 12; i++) begin
+        for (int i = 0; i < 16; i++) begin
             for (int j = 0; j < i; j++) begin
                 ldrs[i]  = ldrs[i]  & ~(CMP_msk[j] & same[j][i]);
                 one_line = one_line & ~(CMP_msk[i] & CMP_msk[j] & ~same[j][i]);
@@ -199,10 +199,10 @@ module COAL (
         end
     end : FIND_LDRS
 
-    logic [11:0] LEAD_ldrs, pick;
+    logic [15:0] LEAD_ldrs, pick;
     always_ff @(posedge clk or negedge rst_n) begin : LEAD_LDR
         if (!rst_n) begin
-            LEAD_ldrs <= 12'h0;
+            LEAD_ldrs <= 16'h0;
             GEN_done  <= 1'b1;
         end else if (CMP_pop) begin
             LEAD_ldrs <= ldrs;
@@ -227,8 +227,8 @@ module COAL (
         end
     end : LEAD_RST
 
-    logic [11:0][11:0] LEAD_same;
-    logic [11:0][31:0] LEAD_addr, LEAD_data;
+    logic [15:0][15:0] LEAD_same;
+    logic [15:0][31:0] LEAD_addr, LEAD_data;
     logic [15:0] LEAD_tag;
     always_ff @(posedge clk) begin : LEAD_CRRY
         if (CMP_pop) begin
@@ -242,22 +242,22 @@ module COAL (
     //=> GEN (Generate) <=//
     //Generate the final lines.
     //And pick actualy picks the lanes to generate
-    logic [11:0] waiting, merged;
+    logic [15:0] waiting, merged;
     logic [25:0] pick_line;
     always_comb begin : PICK_LANE
         waiting   = ~served;
-        pick      = LEAD_ldrs & (~LEAD_ldrs + 12'h1);
-        merged    = 12'h0;
+        pick      = LEAD_ldrs & (~LEAD_ldrs + 16'h1);
+        merged    = 16'h0;
         pick_line = 26'h0;
-        for (int i = 0; i < 12; i++) begin
-            merged    = merged    | (LEAD_same[i] & {12{pick[i]}});
+        for (int i = 0; i < 16; i++) begin
+            merged    = merged    | (LEAD_same[i] & {16{pick[i]}});
             pick_line = pick_line | (LEAD_addr[i][29:4] & {26{pick[i]}});
         end
     end : PICK_LANE
 
     always_ff @(posedge clk or negedge rst_n) begin : GEN
         if (!rst_n) begin
-            served <= 12'hFFF;
+            served <= 16'hFFFF;
         end else begin
             if (GEN_take & |waiting) begin
                 cyc_line <= pick_line;
@@ -284,7 +284,7 @@ module COAL (
             COAL_lmsk <= merged & waiting;
             COAL_last <= GEN_done;
             {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= LEAD_tag;
-            for (int i = 0; i < 12; i++) begin
+            for (int i = 0; i < 16; i++) begin
                 COAL_addrlo[i] <= LEAD_addr[i][3:0];
                 COAL_data  [i] <= LEAD_data[i];
             end
