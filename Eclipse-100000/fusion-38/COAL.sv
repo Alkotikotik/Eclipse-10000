@@ -26,12 +26,12 @@ module COAL (
     //it isn't a huge deal bc of arna. Second, UC can load and store.
     //Third final pixels are written straight to the PCIe
     //{load/store, op}
-    //if mem_op[2]
+    //if mem_op[2] //load
     //  00: ARNA stack
     //  01: ARNA heap
     //  10: UC
     //  11: DC
-    //else
+    //else //store
     //  00: ARNA stack
     //  01: ARNA heap
     //  10: UC
@@ -290,4 +290,37 @@ module COAL (
             end
         end
     end : GEN_CRRY
+
+    //=> SCAGA (Scatter or Gather) <=//
+    //Here i thought COAL was done, but i forgot abotu scatter and gather
+    //So essentially memory is, lets be real, pretty chaotic. And oftentimes
+    //i'd say usually lane does want its corresponding word, since address is
+    //ra + imm14 higher lane can request lower memory, like thats just what it
+    //is, and for loads its fine but for store it isn't, i gotta reshuffle
+    //them so every address is on own lane i can't fucking speak right now
+    //just forget and read the code.
+    //in the COAL i only scatter, and idk why stage is called SCAGA, actually
+    //i do know - i like that name.
+
+    logic [25:0] COAL_cycline;
+
+    logic [31:0] COAL_data [0:15];
+    always_ff @(posedge clk) begin : SCAGA
+        for (int i = 16; i > 0; i--) begin
+            if (GEN_lmsk[i]) begin
+                if (~GEN_op[2]) begin
+                        COAL_data[COAL_addrlo[i]] = GEN_data[i];
+                        COAL_we[i] = 1'b1;
+                    end
+                end else begin //gather happens on load somewhere prolly
+                    COAL_data[i] <= GEN_data[i];
+                end
+            end
+        end
+    end : SCAGA
+
+    always_ff @(posedge clk) begin : SCAGA_CRRY
+        //CRRY everything else
+    end : SCAGA_CRRY
+
 endmodule
