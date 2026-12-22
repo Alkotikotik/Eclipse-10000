@@ -16,27 +16,31 @@ module ARNA (
     input logic [25:0] cyc_line,
     input logic [0:0]  COAL_vld,
     input logic [15:0] COAL_lmsk,
+    input logic [15:0] COAL_we,
     input logic [31:0] COAL_data   [0:15],
     input logic [3:0]  COAL_addrlo [0:15],
     input logic [0:0]  COAL_last,
     input logic [2:0]  COAL_op,
     input logic [4:0]  COAL_PACK,
     input logic [5:0]  COAL_rd,
-    input logic [1:0]  COAL_slot
+    input logic [1:0]  COAL_slot,
 
+    //MM sends at kernel launch, alike UNIFINIT and KURVINIT
+    input logic [4:0]  ARNA_size
 );
 
     //So i had two main ideas:
 
-    //- Fixed size slots, one slot is 32bit words * 32[PACKs], who's amount increases whenever SAM requests more
-    //storage space its kinda like a stack and a heap situtaion. E.g. SAM requests to store 1word for the first PACK
-    //And storage from the bottom increases by 32*32 where each 32bit word is
-    //dedicated for its PACK, that part is called a private bc each PACK can only access it's own data.
+    //- Fixed size slots, one slot is 32bit words * 32[PACKs], and at the
+    //kernel launch the maximum stack size is chosen.
+    //The stack is at the bottom and each individual PACK has its own part,
+    //hence in the stack address is {COAL_loaddr[i], COAL_PACK}.
     //And whatever left at the top is shared, anyone can access it, its like a heap.
     //So its main drawback is that if only minority of PACKs need much more
     //space than others, honestly it just wasted alot of space. However any
     //part can be accessed freely, which is important i think, im actually
-    //doing it blindly idk what would my kernels possibly need.
+    //doing it blindly idk what would my kernels possibly need. Also its
+    //a fixed size that simplifies things alot.
 
     //- A dynamic stack, each PACK can push to the top of the stack whatever
     //it wants along with its ptr. And they all can do it independently and
@@ -52,26 +56,23 @@ module ARNA (
     //would be doing really similar job most of the times, and scatterred
     //access is important.
 
-    //=> SCAT (Scatter) <=//
-    //figure out addresses and stuff for the read
-    logic [8:0]  SCAT_row [0:15];
-    logic [31:0] SCAT_wd  [0:15];
+    //=> ADDR (Address) <=//
+    //Cliche atp
+    logic [8:0]  SCAT_row  [0:15];
+    logic [31:0] SCAT_wd   [0:15];
     logic [15:0] SCAT_we;
     always_comb begin
-        if (COAL_vld) begin
-            for (int i = 0; i < 16; i++) begin
-                if (mem_op[0]) begin //one bit diff is all it takes, thats heap
-                    //so this is really nice, since heap grows from the top
-                    //addr is 8191 - addr which is just ~
-                    SCAT_row[i] = ~cyc_line[8:0];
+        //runs every cycle, dgaf about garbage
+        for (int i = 0; i < 16; i++) begin
+            if (mem_op[0]) begin //one bit diff is all it takes, thats heap
+                //so this is really nice, since heap grows from the top
+                //addr is 8191 - addr which is just ~
+                SCAT_row[i] = ~cyc_line[8:0];
 
-                end else begin //thats stack
-                    //for each respective lane its own part of the stack in
-                    //the PACK
-                    SCAT_row[i] = {COAL_loaddr[i], COAL_PACK};
-                    SCAT_wd [i] = COAL_data[i];
-                    SCAT_we [i] = COAL_lmsk[i] & COAL_op[2];
-                end
+            end else begin //thats stack
+                //for each respective lane its own part of the stack in
+                //the PACK
+                SCAT_row[i] = {COAL_loaddr[i], COAL_PACK};
             end
         end
     end
@@ -87,8 +88,8 @@ module ARNA (
             logic [31:0] BRAM1_dly;
 
             always_ff @(posedge clk) begin : ARNA_PORT
-                if (SCAT_we[bram]) begin
-                    ARNA[SCAT_row[bram]] <= SCAT_wd[bram];
+                if (COAL_we[bram]) begin
+                    ARNA[SCAT_row[bram]] <= COAL_data[bram];
                 end
                 BRAM0_dly <= ARNA[SCAT_row[bram]];
             end : ARNA_PORT

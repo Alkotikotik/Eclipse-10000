@@ -47,6 +47,7 @@ module COAL (
     //to SAM
     output logic [15:0] served, //whether served to line or not yet
     output logic Q_Q_full,
+    output logic bad_stack, bad_heap,
 
     //from whatever
     input logic COAL_awck,
@@ -55,14 +56,16 @@ module COAL (
     output logic [25:0] cyc_line,    //outputs one line per cycle
     output logic [0:0]  COAL_vld,
     output logic [15:0] COAL_lmsk, //lane mask
-    output logic [31:0] COAL_data   [0:15], //through Q too
     output logic [15:0] COAL_we,
+    output logic [31:0] COAL_data   [0:15], //through Q too
     output logic [3:0]  COAL_addrlo [0:15],
     output logic [0:0]  COAL_last, //GEN_done sequential
     output logic [2:0]  COAL_op,  //through Q
     output logic [4:0]  COAL_PACK,
     output logic [5:0]  COAL_rd,
-    output logic [1:0]  COAL_slot
+    output logic [1:0]  COAL_slot,
+
+    output logic [4:0]  ARNA_size
 );
 
     //=> ADDR (Adder of Addresses) <=//
@@ -366,7 +369,7 @@ module COAL (
     //dude thats outregious, hopefully it helps
     always_ff @(posedge clk) begin : SCAGA1
         if (SCAGA1_take) begin
-            COAL_we <= SCAGA0_we;
+            COAL_we <= bad_arna ? 16'h0 : SCAGA0_we;
             for (int i = 0; i < 16; i++) begin
                 COAL_data[i] <= SCAGA0_data[SCAGA0_src[i]];
             end
@@ -383,10 +386,24 @@ module COAL (
         end
     end : SCAGA1_RST
 
+    //guard catches bad arna writes, like a heap accessing stack or
+    //out-of-bounds access
+    always_comb begin : GUARD
+        if (~mem_op[1]) begin //wasting a goddamn LUT
+            for (int i = 0; i < 16; i++)
+            if (mem_op[0]) begin //stack
+                bad_stack = (SCAGA0_line != 24'h0) | (COAL_addrlo >= ARNA_size);
+            end else begin
+                bad_heap  = (SCAGA0_line[25:9] != 0) | (~SCAGA0_line[8:5] < ARNA_size);
+            end
+            bad_arna = bad_stack | bad_heap;
+        end
+    end : GUARD
+
     always_ff @(posedge clk) begin : SCAGA1_CRRY
         if (SCAGA1_take) begin
             cyc_line  <= SCAGA0_line;
-            COAL_lmsk <= SCAGA0_lmsk;
+            COAL_lmsk <= bad_arna ? 16'h0 : SCAGA0_lmsk;
             COAL_last <= SCAGA0_last;
             {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= SCAGA0_tag;
             for (int i = 0; i < 16; i++) begin
@@ -394,5 +411,4 @@ module COAL (
             end
         end
     end : SCAGA1_CRRY
-
 endmodule

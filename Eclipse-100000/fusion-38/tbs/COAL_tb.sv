@@ -38,7 +38,7 @@ module tb;
     COAL dut(.*);
 
     always @(negedge clk) begin
-        $display("t=%4t served=%b line=%h tQ=%0d valid=%b", $time, served, cyc_line, dut.Q_tQ, COAL_vld);
+        if (COAL_vld) $display("t=%4t line=%h lmsk=%b last=%b", $time, cyc_line, COAL_lmsk, COAL_last);
     end
 
     initial begin
@@ -61,7 +61,7 @@ module tb;
         repeat (16) @(negedge clk);
             @(negedge clk);
             for (int i = 0; i < 12; i++) begin
-                ras[i] = 228 * (i/8) + (i%2);
+                ras[i] = i * 798;
             end
             imm14 = 472;
             mem_msk = 12'hFAF;
