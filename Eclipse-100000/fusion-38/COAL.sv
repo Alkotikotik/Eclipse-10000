@@ -117,7 +117,7 @@ module COAL (
     (* ram_style = "distributed" *) logic [23:0]  Q_Q_bump [0:31];
 
     logic  Q_emp, Q_pop, Q_free;
-    logic  [5:0] Q_hQ, Q_tQ, Q_fQ; //head and tail
+    logic  [5:0]  Q_hQ, Q_tQ, Q_fQ; //head and tail
     logic  [31:0] Q_done;
 
     always_comb begin : Q_Q_Q
@@ -143,8 +143,8 @@ module COAL (
         for (int i = 0; i < 4; i++) begin
             for (int j = 1; j < 4; j++) begin
                 for (int k = 0; k < j; k++) begin
-                    addr_bump[i][(j*(j-1))/2 + k] = (ADDR_addr[{2'(j), 2'(i)}][7:2] == ADDR_addr[{2'(k), 2'(i)}][7:2])
-                                                  & (ADDR_addr[{2'(j), 2'(i)}][1:0] != ADDR_addr[{2'(k), 2'(i)}][1:0]);
+                    addr_bump[i][(j * (j-1)) / 2 + k] = (ADDR_addr[{2'(j), 2'(i)}][7:2] == ADDR_addr[{2'(k), 2'(i)}][7:2])
+                                                            & (ADDR_addr[{2'(j), 2'(i)}][1:0] != ADDR_addr[{2'(k), 2'(i)}][1:0]);
                 end
             end
         end
