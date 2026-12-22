@@ -9,8 +9,8 @@ module tb;
 
     logic [31:0] ras [0:15];
     logic [13:0] imm14;
-    logic [11:0] mem_msk;
-    logic [2:0]  mem_op;
+    logic [15:0] mem_msk;
+    logic [2:0]  mem_op = 3'b110;
     logic [31:0] mem_data [0:15];
 
     logic [4:0]  mem_PACK;
@@ -20,12 +20,13 @@ module tb;
 
     logic [15:0] served;
     logic Q_Q_full;
+    logic bad_stack, bad_heap;
 
     logic COAL_awck = 1; //for now
     logic [25:0] cyc_line;
 
     logic COAL_vld;
-    logic [11:0] COAL_lmsk;
+    logic [15:0] COAL_lmsk;
     logic [3:0]  COAL_addrlo [0:15];
     logic COAL_last;
     logic [2:0]  COAL_op;
@@ -35,10 +36,28 @@ module tb;
     logic [1:0]  COAL_slot;
     logic [15:0] COAL_we;
 
-    COAL dut(.*);
+    logic [4:0]  ARNA_size = 5'd4;
+    logic ARNA_awck;
+    logic [31:0] ARNA_rdata [0:15];
 
+    logic GA_vld;
+    logic [15:0] GA_lmsk;
+    logic [31:0] GA_data [0:15];
+    logic GA_last;
+    logic [4:0]  GA_PACK;
+    logic [5:0]  GA_rd;
+    logic [1:0]  GA_slot;
+
+    COAL dut(.*);
+    //nice connect
+    ARNA arna(.cyc_line(cyc_line[8:0]), .COAL_op(COAL_op[1:0]), .*);
+
+    logic [15:0] got;
     always @(negedge clk) begin
-        if (COAL_vld) $display("t=%4t line=%h lmsk=%b last=%b", $time, cyc_line, COAL_lmsk, COAL_last);
+        if (COAL_vld) begin
+            $display("t=%4t got=%b", $time, got | COAL_lmsk);
+            got = COAL_last ? 16'h0 : got | COAL_lmsk;
+        end
     end
 
     initial begin
@@ -52,7 +71,7 @@ module tb;
                 ras[i] = 67 * (i/4) + 1000;
             end
             imm14 = 9234;
-            mem_msk = 12'hFFF;
+            mem_msk = 12'hAAA;
 
             new_mem = 1;
             @(negedge clk);
@@ -64,7 +83,7 @@ module tb;
                 ras[i] = i * 798;
             end
             imm14 = 472;
-            mem_msk = 12'hFAF;
+            mem_msk = 12'hFFF;
 
             new_mem = 1;
             @(negedge clk);

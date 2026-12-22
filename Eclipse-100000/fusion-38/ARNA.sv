@@ -96,5 +96,4 @@ module ARNA (
     //=> BRAM0 (BRAM 0) <=//
     //i just do it so i can fast search total amount of stages
     logic [31:0] BRAM0_dly [0:15];
-
 endmodule

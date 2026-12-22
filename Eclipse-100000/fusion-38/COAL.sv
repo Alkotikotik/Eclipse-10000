@@ -45,7 +45,6 @@ module COAL (
     input logic [0:0]  new_mem,
 
     //to SAM
-    output logic [15:0] served, //whether served to line or not yet
     output logic Q_Q_full,
     output logic bad_stack, bad_heap,
 
@@ -115,6 +114,7 @@ module COAL (
     (* ram_style = "distributed" *) logic [15:0]  Q_Q_msk  [0:31];
     (* ram_style = "distributed" *) logic [15:0]  Q_Q_tag  [0:31];
     (* ram_style = "distributed" *) logic [511:0] Q_Q_data [0:31];
+    (* ram_style = "distributed" *) logic [23:0]  Q_Q_bump [0:31];
 
     logic  Q_emp, Q_pop, Q_free;
     logic  [5:0] Q_hQ, Q_tQ, Q_fQ; //head and tail
@@ -135,6 +135,21 @@ module COAL (
         end
     end : ADDR_SPLIT
 
+    //Trust me this sames luts
+    //Basically bumber checks whether addresses would collide with each other,
+    //but its a little more complicated, more on that later
+    logic [3:0][5:0] addr_bump;
+    always_comb begin : BUMPER
+        for (int i = 0; i < 4; i++) begin
+            for (int j = 1; j < 4; j++) begin
+                for (int k = 0; k < j; k++) begin
+                    addr_bump[i][(j*(j-1))/2 + k] = (ADDR_addr[{2'(j), 2'(i)}][7:2] == ADDR_addr[{2'(k), 2'(i)}][7:2])
+                                                  & (ADDR_addr[{2'(j), 2'(i)}][1:0] != ADDR_addr[{2'(k), 2'(i)}][1:0]);
+                end
+            end
+        end
+    end : BUMPER
+
     always_ff @(posedge clk) begin : Q_WR
         if (ADDR_new) begin
             Q_Q     [Q_hQ[4:0]] <= addr_hi;
@@ -142,6 +157,7 @@ module COAL (
             Q_Q_msk [Q_hQ[4:0]] <= ADDR_msk;
             Q_Q_tag [Q_hQ[4:0]] <= ADDR_tag;
             Q_Q_data[Q_hQ[4:0]] <= ADDR_data;
+            Q_Q_bump[Q_hQ[4:0]] <= addr_bump;
         end
     end : Q_WR
 
@@ -237,8 +253,24 @@ module COAL (
         end
     end : CMP0
 
+    logic [3:0][5:0] bump;
+    logic [15:0] lane_ok;
+    assign bump = Q_Q_bump[PICK_idx];
+    always_comb begin : BUMPED
+        lane_ok = 16'hFFFF;
+        for (int i = 0; i < 4; i++) begin
+            for (int j = 1; j < 4; j++) begin
+                for (int k = 0; k < j; k++) begin
+                    if (bump[i][(j*(j-1))/2 + k] & PICK_left[{2'(k), 2'(i)}]) begin
+                        lane_ok[{2'(j), 2'(i)}] = 1'b0;
+                    end
+                end
+            end
+        end
+    end : BUMPED
+
     logic [25:0] CMP0_line;
-    logic [15:0] CMP0_left, CMP0_tag;
+    logic [15:0] CMP0_left, CMP0_tag, CMP0_ok;
     logic [4:0]  CMP0_idx;
     always_ff @(posedge clk) begin : CMP0_CRRY
         if (CMP1_take) begin
@@ -246,6 +278,7 @@ module COAL (
             CMP0_left <= PICK_left;
             CMP0_tag  <= PICK_tag;
             CMP0_idx  <= PICK_idx;
+            CMP0_ok   <= lane_ok | {16{~|PICK_tag[14:13]}};
         end
     end : CMP0_CRRY
 
@@ -266,8 +299,8 @@ module COAL (
     logic [15:0] merged, left_aft;
     always_comb begin : MERGE
         for (int i = 0; i < 16; i++) begin
-            merged  [i] = CMP0_left[i] &  &CMP0_same[i];
-            left_aft[i] = CMP0_left[i] & ~&CMP0_same[i];
+            merged  [i] = CMP0_left[i] &  &{CMP0_same[i], CMP0_ok[i]};
+            left_aft[i] = CMP0_left[i] & ~&{CMP0_same[i], CMP0_ok[i]};
         end
     end : MERGE
 
@@ -286,20 +319,21 @@ module COAL (
     logic [25:0] CMP1_line;
     logic [15:0] CMP1_lmsk, CMP1_left;
     logic [0:0]  CMP1_last;
-    logic [0:0]  CMP1_isstck;
     logic [2:0]  CMP1_op;
     logic [4:0]  CMP1_PACK;
     logic [5:0]  CMP1_rd;
     logic [1:0]  CMP1_slot;
     logic [4:0]  CMP1_idx;
-    logic [15:0][3:0] CMP1_addrlo;
+    logic [15:0][3:0] CMP1_addrlo, CMP1_word;
     always_ff @(posedge clk) begin : CMP1_CRRY
         if (CMP1_take) begin
             CMP1_line   <= CMP0_line;
             CMP1_idx    <= CMP0_idx;
             CMP1_addrlo <= Q_Q_lo[CMP0_idx];
-            CMP1_isstck <= ~|CMP0_tag[14:13];
             {CMP1_op, CMP1_PACK, CMP1_rd, CMP1_slot} <= CMP0_tag;
+            for (int i = 0; i < 16; i++) begin
+                CMP1_word[i] <= ~|CMP0_tag[14:13] ? 4'(i) : Q_Q_lo[CMP0_idx][4*i +: 4];
+            end
         end
         if (CMP1_take) begin
             CMP1_lmsk <= merged;
@@ -308,7 +342,6 @@ module COAL (
         end
     end : CMP1_CRRY
 
-    assign served = ~CMP1_left; //lonely
 
     //=> SCAGA0 (Scatter or Gather) <=//
     //Here i thought COAL was done, but i forgot abotu scatter and gather
@@ -324,20 +357,45 @@ module COAL (
     //something, it was weird, now im realizing that loads do have the same
     //issue so glad i kept name SCAGA bc its actually valid now. And it
     //doesn't require any changes, it just changes interface for a near future
-    logic [3:0]  SCAGA0_src [0:15];
+
+    //Okay so one more change, previosely i had just a plain rows of 16:1
+    //muxes, with assumption that each lane is independent of each other and
+    //can access any random word. That fortunately, usually is not the case,
+    //hence i replaced it with 2 levels of 4:1 muxes, one chooses part other
+    //chooses word within that part for every lane. That means that if any lanes
+    //that are 4 appart request different words within the same 4 word group
+    //it just wouldn't work. However it is as random as it sounds and usually
+    //iy wouldn't happen. And even if it does, since COAL can just repeat
+    //everything again, it just would and it only rarely costs latency. Saves
+    //1024LUTs by the way, which im very happy about.
+    logic [15:0][3:0] word_hit, mid_hit;
+    always_comb begin : HITTER //that looks interesting...
+        word_hit = 64'h0;
+        for (int i = 0; i < 16; i++) begin
+            for (int j = 0; j < 4; j++) begin
+                for (int k = 0; k < 4; k++) begin
+                    word_hit[i][j] = word_hit[i][j] | (CMP1_lmsk[{2'(k), 2'(j)}] & (CMP1_word[{2'(k), 2'(j)}] == 4'(i)));
+                end
+            end
+        end
+        for (int i = 0; i < 4; i++) begin
+            for (int j = 0; j < 4; j++) begin
+                for (int k = 0; k < 4; k++) begin
+                    mid_hit[{2'(i), 2'(j)}][k] = CMP1_lmsk[{2'(k), 2'(i)}] & (CMP1_word[{2'(k), 2'(i)}][3:2] == 2'(j));
+                end
+            end
+        end
+    end : HITTER
+
+    logic [1:0]  SCAGA0_src0 [0:15];
+    logic [1:0]  SCAGA0_src1 [0:15];
     logic [15:0] SCAGA0_we;
     always_ff @(posedge clk) begin : SCAGA0
         if (SCAGA0_take) begin
-            SCAGA0_we <= 16'h0;
-            for (int i = 15; i >= 0; i--) begin
-                if (~CMP1_op[2]) begin
-                    if (CMP1_lmsk[i]) begin
-                        SCAGA0_src[CMP1_isstck ? 4'(i) : CMP1_addrlo[i]] <= 4'(i);
-                        SCAGA0_we [CMP1_isstck ? 4'(i) : CMP1_addrlo[i]] <= 1'b1;
-                    end
-                end else begin //gather happens on load somewhere prolly
-                    SCAGA0_src[i] <= 4'(i); //just CRRY
-                end
+            for (int i = 0; i < 16; i++) begin
+                SCAGA0_we  [i]                <= |word_hit[i] & ~CMP1_op[2];
+                SCAGA0_src0[i]                <= mid_hit [i][0] ? 2'd0 : mid_hit [i][1] ? 2'd1 : mid_hit [i][2] ? 2'd2 : 2'd3;
+                SCAGA0_src1[{i[1:0], i[3:2]}] <= word_hit[i][0] ? 2'd0 : word_hit[i][1] ? 2'd1 : word_hit[i][2] ? 2'd2 : 2'd3;
             end
         end
     end : SCAGA0
@@ -377,16 +435,22 @@ module COAL (
     //=> SCAGA1 (Scatter and not Gather 1) <=//
     //Yup spilling it in two, as usual, bc it doesn't fit and it was 11K luts
     //dude thats outregious, hopefully it helps
-    logic [31:0] SCAGA_in  [0:15];
-    logic [3:0]  SCAGA_src [0:15];
-    logic [31:0] SCAGA_out [0:15];
+    logic [31:0] SCAGA_in   [0:15];
+    logic [31:0] SCAGA_mid  [0:15];
+    logic [31:0] SCAGA_out  [0:15];
+    logic [1:0]  SCAGA_src0 [0:15];
+    logic [1:0]  SCAGA_src1 [0:15];
     always_comb begin : SCAGA
         for (int i = 0; i < 16; i++) begin
-            SCAGA_in [i] = DLY1_vld ? ARNA_rdata[i] : SCAGA0_data[i];
-            SCAGA_src[i] = DLY1_vld ? DLY1_src  [i] : SCAGA0_src [i];
+            SCAGA_in  [i] = DLY1_vld ? ARNA_rdata[i] : SCAGA0_data[{i[1:0], i[3:2]}];
+            SCAGA_src0[i] = DLY1_vld ? DLY1_src0 [i] : SCAGA0_src0[i];
+            SCAGA_src1[i] = DLY1_vld ? DLY1_src1 [i] : SCAGA0_src1[i];
         end
         for (int i = 0; i < 16; i++) begin
-            SCAGA_out[i] = SCAGA_in[SCAGA_src[i]];
+            SCAGA_mid[i] = SCAGA_in[{i[3:2], SCAGA_src0[i]}];
+        end
+        for (int i = 0; i < 16; i++) begin
+            SCAGA_out[i] = SCAGA_mid[{SCAGA_src1[i], i[1:0]}];
         end
     end : SCAGA
 
@@ -397,7 +461,7 @@ module COAL (
         if (SCAGA1_take) begin
             COAL_we <= SCAGA0_we & ~bad_arna;
             for (int i = 0; i < 16; i++) begin
-                COAL_data[i] <= SCAGA_out[i];
+                COAL_data[i] <= SCAGA_out[{i[1:0], i[3:2]}];
             end
         end
     end : SCAGA1
@@ -486,14 +550,29 @@ module COAL (
         end
     end : DLY1_RST
 
+    logic [1:0] ga_src0 [0:15];
+    always_comb begin : GA_PICK
+        for (int i = 0; i < 4; i++) begin
+            for (int j = 0; j < 4; j++) begin
+                ga_src0[{2'(i), 2'(j)}] = 2'b00;
+                for (int k = 0; k < 4; k++) begin
+                    ga_src0[{2'(i), 2'(j)}] = ga_src0[{2'(i), 2'(j)}]
+                                            | (DLY0_src[{2'(k), 2'(j)}][1:0] & {2{DLY0_lmsk[{2'(k), 2'(j)}] & (DLY0_src[{2'(k), 2'(j)}][3:2] == 2'(i))}});
+                end
+            end
+        end
+    end : GA_PICK
+
     logic [15:0] DLY1_lmsk;
     logic [13:0] DLY1_tag;
-    logic [3:0]  DLY1_src [0:15];
+    logic [1:0]  DLY1_src0 [0:15];
+    logic [1:0]  DLY1_src1 [0:15];
     always_ff @(posedge clk) begin : DLY1_CRRY
         DLY1_lmsk <= DLY0_lmsk;
         DLY1_tag  <= DLY0_tag;
         for (int i = 0; i < 16; i++) begin
-            DLY1_src[i] <= DLY0_src[i];
+            DLY1_src0[i] <= ga_src0[i];
+            DLY1_src1[i] <= DLY0_src[i][3:2];
         end
     end : DLY1_CRRY
 
