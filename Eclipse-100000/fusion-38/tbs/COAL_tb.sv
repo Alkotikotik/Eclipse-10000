@@ -38,7 +38,7 @@ module tb;
     COAL dut(.*);
 
     always @(negedge clk) begin
-        $display("t=%4t served=%b line=%h tQ=%0d valid=%b addrlo=%0d", $time, served, cyc_line, dut.Q_tQ, COAL_vld, COAL_addrlo);
+        $display("t=%4t served=%b line=%h tQ=%0d valid=%b", $time, served, cyc_line, dut.Q_tQ, COAL_vld);
     end
 
     initial begin

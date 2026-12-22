@@ -104,17 +104,19 @@ module COAL (
 
     logic  GEN_done, Q_emp, Q_pop;
     logic  [5:0] Q_hQ, Q_tQ; //head and tail
-    logic  GEN_take, GEN_vld, SCAGA_take;
+    logic  GEN_take, GEN_vld;
+    logic  SCAGA0_take, SCAGA0_vld, SCAGA1_take;
     logic  CMP_vld, CMP_pop;
     logic  [15:0][31:0] Q_head;
     assign Q_head = Q_Q[Q_tQ[4:0]];
 
     always_comb begin : Q_Q_Q
-        Q_emp      = Q_hQ == Q_tQ;
-        SCAGA_take = ~COAL_vld | COAL_awck;
-        GEN_take   = ~GEN_vld  | SCAGA_take;
-        CMP_pop    = CMP_vld & GEN_done & GEN_take;
-        Q_pop      = ~Q_emp & (~CMP_vld | CMP_pop);
+        Q_emp       = Q_hQ == Q_tQ;
+        SCAGA1_take = ~COAL_vld   | COAL_awck;
+        SCAGA0_take = ~SCAGA0_vld | SCAGA1_take;
+        GEN_take    = ~GEN_vld    | SCAGA0_take;
+        CMP_pop     = CMP_vld & GEN_done & GEN_take;
+        Q_pop       = ~Q_emp & (~CMP_vld | CMP_pop);
     end : Q_Q_Q
 
     always_ff @(posedge clk) begin : Q_WR
@@ -302,7 +304,7 @@ module COAL (
         end
     end : GEN_CRRY
 
-    //=> SCAGA (Scatter or Gather) <=//
+    //=> SCAGA0 (Scatter or Gather) <=//
     //Here i thought COAL was done, but i forgot abotu scatter and gather
     //So essentially memory is, lets be real, pretty chaotic. And oftentimes
     //i'd say usually lane does want its corresponding word, since address is
@@ -312,41 +314,82 @@ module COAL (
     //just forget and read the code.
     //in the COAL i only scatter, and idk why stage is called SCAGA, actually
     //i do know - i like that name.
-    always_ff @(posedge clk) begin : SCAGA
-        if (SCAGA_take) begin
-            COAL_we <= 16'h0;
+    logic [3:0]  SCAGA0_src [0:15];
+    logic [15:0] SCAGA0_we;
+    always_ff @(posedge clk) begin : SCAGA0
+        if (SCAGA0_take) begin
+            SCAGA0_we <= 16'h0;
             for (int i = 15; i >= 0; i--) begin
                 if (~GEN_op[2]) begin
                     if (GEN_lmsk[i]) begin
-                        COAL_data[~|GEN_op[1:0] ? 4'(i) : GEN_addrlo[i]] <= GEN_data[i];
-                        COAL_we  [~|GEN_op[1:0] ? 4'(i) : GEN_addrlo[i]] <= 1'b1;
+                        SCAGA0_src[~|GEN_op[1:0] ? 4'(i) : GEN_addrlo[i]] <= 4'(i);
+                        SCAGA0_we [~|GEN_op[1:0] ? 4'(i) : GEN_addrlo[i]] <= 1'b1;
                     end
                 end else begin //gather happens on load somewhere prolly
-                    COAL_data[i] <= GEN_data[i]; //just CRRY
+                    SCAGA0_src[i] <= 4'(i); //just CRRY
                 end
             end
         end
-    end : SCAGA
+    end : SCAGA0
 
-    always_ff @(posedge clk or negedge rst_n) begin : SCAGA_VLD
+    always_ff @(posedge clk or negedge rst_n) begin : SCAGA0_VLD
         if (!rst_n) begin
-            COAL_vld <= 1'b0;
-        end else if (SCAGA_take) begin
-            COAL_vld <= GEN_vld;
+            SCAGA0_vld <= 1'b0;
+        end else if (SCAGA0_take) begin
+            SCAGA0_vld <= GEN_vld;
         end
-    end : SCAGA_VLD
+    end : SCAGA0_VLD
 
     //CRRY everything else
-    always_ff @(posedge clk) begin : SCAGA_CRRY
-        if (SCAGA_take) begin
-            cyc_line  <= GEN_line;
-            COAL_lmsk <= GEN_lmsk;
-            COAL_last <= GEN_last;
-            {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= {GEN_op, GEN_PACK, GEN_rd, GEN_slot};
+    logic [25:0] SCAGA0_line;
+    logic [15:0] SCAGA0_lmsk;
+    logic [0:0]  SCAGA0_last;
+    logic [15:0] SCAGA0_tag;
+    logic [3:0]  SCAGA0_addrlo [0:15];
+    logic [31:0] SCAGA0_data   [0:15];
+    always_ff @(posedge clk) begin : SCAGA0_CRRY
+        if (SCAGA0_take) begin
+            SCAGA0_line <= GEN_line;
+            SCAGA0_lmsk <= GEN_lmsk;
+            SCAGA0_last <= GEN_last;
+            SCAGA0_tag  <= {GEN_op, GEN_PACK, GEN_rd, GEN_slot};
             for (int i = 0; i < 16; i++) begin
-                COAL_addrlo[i] <= GEN_addrlo[i];
+                SCAGA0_addrlo[i] <= GEN_addrlo[i];
+                SCAGA0_data  [i] <= GEN_data[i];
             end
         end
-    end : SCAGA_CRRY
+    end : SCAGA0_CRRY
+
+    //=> SCAGA1 (Scatter and not Gather 1) <=//
+    //Yup spilling it in two, as usual, bc it doesn't fit and it was 11K luts
+    //dude thats outregious, hopefully it helps
+    always_ff @(posedge clk) begin : SCAGA1
+        if (SCAGA1_take) begin
+            COAL_we <= SCAGA0_we;
+            for (int i = 0; i < 16; i++) begin
+                COAL_data[i] <= SCAGA0_data[SCAGA0_src[i]];
+            end
+        end
+    end : SCAGA1
+
+    always_ff @(posedge clk or negedge rst_n) begin : SCAGA1_VLD
+        if (!rst_n) begin
+            COAL_vld <= 1'b0;
+        end else if (SCAGA1_take) begin
+            COAL_vld <= SCAGA0_vld;
+        end
+    end : SCAGA1_VLD
+
+    always_ff @(posedge clk) begin : SCAGA1_CRRY
+        if (SCAGA1_take) begin
+            cyc_line  <= SCAGA0_line;
+            COAL_lmsk <= SCAGA0_lmsk;
+            COAL_last <= SCAGA0_last;
+            {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= SCAGA0_tag;
+            for (int i = 0; i < 16; i++) begin
+                COAL_addrlo[i] <= SCAGA0_addrlo[i];
+            end
+        end
+    end : SCAGA1_CRRY
 
 endmodule
