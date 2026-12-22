@@ -7,26 +7,19 @@ module ARNA (
     //essentially a bigass register, bigass 32KB register, wait a second its
     //a bigass 32KB fragmented register, hell yeah
     input logic clk,
-    input logic rst_n,
 
     //to COAL
-    output logic COAL_awck,
+    output logic ARNA_awck,
+    output logic [31:0] ARNA_rdata [0:15],
 
     //from COAL
-    input logic [25:0] cyc_line,
+    input logic [8:0]  cyc_line,
     input logic [0:0]  COAL_vld,
-    input logic [15:0] COAL_lmsk,
     input logic [15:0] COAL_we,
     input logic [31:0] COAL_data   [0:15],
     input logic [3:0]  COAL_addrlo [0:15],
-    input logic [0:0]  COAL_last,
-    input logic [2:0]  COAL_op,
-    input logic [4:0]  COAL_PACK,
-    input logic [5:0]  COAL_rd,
-    input logic [1:0]  COAL_slot,
-
-    //MM sends at kernel launch, alike UNIFINIT and KURVINIT
-    input logic [4:0]  ARNA_size
+    input logic [1:0]  COAL_op,
+    input logic [4:0]  COAL_PACK
 );
 
     //So i had two main ideas:
@@ -34,7 +27,7 @@ module ARNA (
     //- Fixed size slots, one slot is 32bit words * 32[PACKs], and at the
     //kernel launch the maximum stack size is chosen.
     //The stack is at the bottom and each individual PACK has its own part,
-    //hence in the stack address is {COAL_loaddr[i], COAL_PACK}.
+    //hence in the stack address is {COAL_addrlo[i], COAL_PACK}.
     //And whatever left at the top is shared, anyone can access it, its like a heap.
     //So its main drawback is that if only minority of PACKs need much more
     //space than others, honestly it just wasted alot of space. However any
@@ -58,47 +51,50 @@ module ARNA (
 
     //=> ADDR (Address) <=//
     //Cliche atp
-    logic [8:0]  SCAT_row  [0:15];
-    logic [31:0] SCAT_wd   [0:15];
-    logic [15:0] SCAT_we;
+    logic [8:0] row [0:15];
     always_comb begin
         //runs every cycle, dgaf about garbage
         for (int i = 0; i < 16; i++) begin
-            if (mem_op[0]) begin //one bit diff is all it takes, thats heap
+            if (COAL_op[0]) begin //one bit diff is all it takes, thats heap
                 //so this is really nice, since heap grows from the top
                 //addr is 8191 - addr which is just ~
-                SCAT_row[i] = ~cyc_line[8:0];
-
+                row[i] = ~cyc_line;
             end else begin //thats stack
                 //for each respective lane its own part of the stack in
                 //the PACK
-                SCAT_row[i] = {COAL_loaddr[i], COAL_PACK};
+                row[i] = {COAL_addrlo[i], COAL_PACK};
             end
         end
     end
+    //can't send straight to the COAL, wait can I?
+    //I prolly would have multi-drives, its fine for now
+    //Yeah i don't think i can, this is fine tho
+    assign ARNA_awck = COAL_vld & ~COAL_op[1];
 
     //8BRAM36s so each lane can read independently
-    logic [31:0] BRAM1_rd [0:15];
+    //Initiating reads and writes straight up in the first cycle, bc inputs
+    //are registered in COAL and initiating doesn't take too long nontheless.
     genvar bram;
     generate //i love these mem gen blocks
         for (bram = 0; bram < 16; bram++) begin : MEM //16 BRAM18s actually, for read ports ofc in SDP
-            (* ram_style = "block" *) logic [31:0] ARNA [0:511];
-            //ofc two delayed regs
-            logic [31:0] BRAM0_dly;
-            logic [31:0] BRAM1_dly;
+            (* ram_style = "block" *) logic [31:0] ARNA_data [0:511];
 
             always_ff @(posedge clk) begin : ARNA_PORT
-                if (COAL_we[bram]) begin
-                    ARNA[SCAT_row[bram]] <= COAL_data[bram];
+                if (COAL_we[bram] & COAL_vld & ~COAL_op[1]) begin
+                    ARNA_data[row[bram]] <= COAL_data[bram];
                 end
-                BRAM0_dly <= ARNA[SCAT_row[bram]];
+                BRAM0_dly[bram] <= ARNA_data[row[bram]];
             end : ARNA_PORT
 
+            //ofc two delayed regs
             always_ff @(posedge clk) begin : ARNA_DREG
-                BRAM1_dly <= BRAM0_dly;
+                ARNA_rdata[bram] <= BRAM0_dly[bram];
             end : ARNA_DREG
-
-            assign BRAM1_rd[bram] = BRAM1_dly;
         end : MEM
     endgenerate
+
+    //=> BRAM0 (BRAM 0) <=//
+    //i just do it so i can fast search total amount of stages
+    logic [31:0] BRAM0_dly [0:15];
+
 endmodule

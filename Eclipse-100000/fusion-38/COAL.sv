@@ -65,7 +65,17 @@ module COAL (
     output logic [5:0]  COAL_rd,
     output logic [1:0]  COAL_slot,
 
-    output logic [4:0]  ARNA_size
+    input logic [4:0]   ARNA_size,
+    input logic [31:0]  ARNA_rdata [0:15],
+
+    //final outputs to the SAM
+    output logic [0:0]  GA_vld,
+    output logic [15:0] GA_lmsk,
+    output logic [31:0] GA_data [0:15],
+    output logic [0:0]  GA_last,
+    output logic [4:0]  GA_PACK,
+    output logic [5:0]  GA_rd,
+    output logic [1:0]  GA_slot
 );
 
     //=> ADDR (Adder of Addresses) <=//
@@ -333,7 +343,7 @@ module COAL (
     end : SCAGA0
 
     logic  SCAGA0_vld, SCAGA0_take;
-    assign SCAGA0_take = ~SCAGA0_vld | SCAGA1_take;
+    assign SCAGA0_take = ~SCAGA0_vld | (SCAGA1_take & ~SCAGA_wait);
     always_ff @(posedge clk or negedge rst_n) begin : SCAGA0_RST
         if (!rst_n) begin
             SCAGA0_vld <= 1'b0;
@@ -367,11 +377,27 @@ module COAL (
     //=> SCAGA1 (Scatter and not Gather 1) <=//
     //Yup spilling it in two, as usual, bc it doesn't fit and it was 11K luts
     //dude thats outregious, hopefully it helps
+    logic [31:0] SCAGA_in  [0:15];
+    logic [3:0]  SCAGA_src [0:15];
+    logic [31:0] SCAGA_out [0:15];
+    always_comb begin : SCAGA
+        for (int i = 0; i < 16; i++) begin
+            SCAGA_in [i] = DLY1_vld ? ARNA_rdata[i] : SCAGA0_data[i];
+            SCAGA_src[i] = DLY1_vld ? DLY1_src  [i] : SCAGA0_src [i];
+        end
+        for (int i = 0; i < 16; i++) begin
+            SCAGA_out[i] = SCAGA_in[SCAGA_src[i]];
+        end
+    end : SCAGA
+
+    logic  SCAGA_wait;
+    assign SCAGA_wait = DLY1_vld & ~SCAGA0_tag[15];
+
     always_ff @(posedge clk) begin : SCAGA1
         if (SCAGA1_take) begin
-            COAL_we <= bad_arna ? 16'h0 : SCAGA0_we;
+            COAL_we <= SCAGA0_we & ~bad_arna;
             for (int i = 0; i < 16; i++) begin
-                COAL_data[i] <= SCAGA0_data[SCAGA0_src[i]];
+                COAL_data[i] <= SCAGA_out[i];
             end
         end
     end : SCAGA1
@@ -382,28 +408,36 @@ module COAL (
         if (!rst_n) begin
             COAL_vld <= 1'b0;
         end else if (SCAGA1_take) begin
-            COAL_vld <= SCAGA0_vld;
+            COAL_vld <= SCAGA0_vld & ~SCAGA_wait;
         end
     end : SCAGA1_RST
 
     //guard catches bad arna writes, like a heap accessing stack or
     //out-of-bounds access
+    logic [15:0] bad_arna;
     always_comb begin : GUARD
-        if (~mem_op[1]) begin //wasting a goddamn LUT
-            for (int i = 0; i < 16; i++)
-            if (mem_op[0]) begin //stack
-                bad_stack = (SCAGA0_line != 24'h0) | (COAL_addrlo >= ARNA_size);
-            end else begin
-                bad_heap  = (SCAGA0_line[25:9] != 0) | (~SCAGA0_line[8:5] < ARNA_size);
+        bad_arna  = 16'h0;
+        bad_stack = 1'b0;
+        bad_heap  = 1'b0;
+        for (int i = 0; i < 16; i++) begin
+            if (~SCAGA0_tag[14]) begin //wasting a goddamn LUT
+                if (~SCAGA0_tag[13]) begin //stack
+                    bad_arna[i] = (SCAGA0_line != 26'h0) | ({1'b0, SCAGA0_addrlo[i]} >= ARNA_size);
+                end else begin
+                    bad_arna[i] = (SCAGA0_line[25:9] != 17'h0) | ({1'b0, ~SCAGA0_line[8:5]} < ARNA_size);
+                end
             end
-            bad_arna = bad_stack | bad_heap;
+            if (SCAGA0_vld & SCAGA0_lmsk[i]) begin //ignore msked as usual
+                bad_stack = bad_stack | (bad_arna[i] & ~SCAGA0_tag[13]);
+                bad_heap  = bad_heap  | (bad_arna[i] &  SCAGA0_tag[13]);
+            end
         end
     end : GUARD
 
     always_ff @(posedge clk) begin : SCAGA1_CRRY
         if (SCAGA1_take) begin
             cyc_line  <= SCAGA0_line;
-            COAL_lmsk <= bad_arna ? 16'h0 : SCAGA0_lmsk;
+            COAL_lmsk <= SCAGA0_lmsk & ~bad_arna; //can't stress more how much i love hardware tricks
             COAL_last <= SCAGA0_last;
             {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= SCAGA0_tag;
             for (int i = 0; i < 16; i++) begin
@@ -411,4 +445,73 @@ module COAL (
             end
         end
     end : SCAGA1_CRRY
+
+    //=> DLY0 (Delay 0) <=//
+    //So essentially two DLY stages that delay all those signals for the SAM.
+    //I need to do it to 1) so SAM can identify which request is it, 2) to
+    //accept altered data like lmsk and last. If you are wondering why am
+    //i carrying rd too, bc couple of ffs are better than 64:1 read mux or
+    //a copy of lutram.
+    logic [0:0] DLY0_vld;
+    always_ff @(posedge clk or negedge rst_n) begin : DLY0_RST
+        if (!rst_n) begin
+            DLY0_vld <= 1'b0;
+        end else begin
+            DLY0_vld <= COAL_vld & COAL_op[2] & ~COAL_op[1];
+        end
+    end : DLY0_RST
+
+    logic [15:0] DLY0_lmsk;
+    logic [13:0] DLY0_tag;
+    logic [3:0]  DLY0_src [0:15];
+    always_ff @(posedge clk) begin : DLY0_CRRY
+        DLY0_lmsk <= COAL_lmsk;
+        DLY0_tag  <= {COAL_last, COAL_PACK, COAL_rd, COAL_slot};
+        for (int i = 0; i < 16; i++) begin
+            DLY0_src[i] <= COAL_op[0] ? COAL_addrlo[i] : 4'(i);
+        end
+    end : DLY0_CRRY
+
+    //=> DLY1 (Delay 1) <=//
+    //I reallylike word DLY actuall, honestly if you didn't noticed i love
+    //acronyms and shortening words. I don't know why, maybe bc i consider
+    //them unefficient, like Claude Shannon said, english is 25% efficient or
+    //something.
+    logic [0:0] DLY1_vld;
+    always_ff @(posedge clk or negedge rst_n) begin : DLY1_RST
+        if (!rst_n) begin
+            DLY1_vld <= 1'b0;
+        end else begin
+            DLY1_vld <= DLY0_vld;
+        end
+    end : DLY1_RST
+
+    logic [15:0] DLY1_lmsk;
+    logic [13:0] DLY1_tag;
+    logic [3:0]  DLY1_src [0:15];
+    always_ff @(posedge clk) begin : DLY1_CRRY
+        DLY1_lmsk <= DLY0_lmsk;
+        DLY1_tag  <= DLY0_tag;
+        for (int i = 0; i < 16; i++) begin
+            DLY1_src[i] <= DLY0_src[i];
+        end
+    end : DLY1_CRRY
+
+    //=> GA (Gather) <=//
+    //Tribute to my CPU
+    always_ff @(posedge clk or negedge rst_n) begin : GA_RST
+        if (!rst_n) begin
+            GA_vld <= 1'b0;
+        end else begin
+            GA_vld <= DLY1_vld;
+        end
+    end : GA_RST
+
+    always_ff @(posedge clk) begin : GA_CRRY
+        GA_lmsk <= DLY1_lmsk;
+        {GA_last, GA_PACK, GA_rd, GA_slot} <= DLY1_tag;
+        for (int i = 0; i < 16; i++) begin
+            GA_data[i] <= SCAGA_out[i];
+        end
+    end : GA_CRRY
 endmodule
