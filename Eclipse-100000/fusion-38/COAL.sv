@@ -97,34 +97,38 @@ module COAL (
     //It must be a hard error, i excplicetly wrote ram_style = "distributed"
     //And vivado just sends me one warning i lost in 100nds of others.
     //Wait there is a way to make it a hard error, nice
-    (* ram_style = "distributed" *) logic [511:0] Q_Q    [0:31]; //lowkey aura var name
-    (* ram_style = "distributed" *) logic [15:0]  Q_msk  [0:31];
-    (* ram_style = "distributed" *) logic [15:0]  Q_tag  [0:31];
-    (* ram_style = "distributed" *) logic [511:0] Q_data [0:31];
+    (* ram_style = "distributed" *) logic [415:0] Q_Q      [0:31]; //lowkey aura var name
+    (* ram_style = "distributed" *) logic [63:0]  Q_Q_lo   [0:31];
+    (* ram_style = "distributed" *) logic [15:0]  Q_Q_msk  [0:31];
+    (* ram_style = "distributed" *) logic [15:0]  Q_Q_tag  [0:31];
+    (* ram_style = "distributed" *) logic [511:0] Q_Q_data [0:31];
 
-    logic  GEN_done, Q_emp, Q_pop;
-    logic  [5:0] Q_hQ, Q_tQ; //head and tail
-    logic  GEN_take, GEN_vld;
-    logic  SCAGA0_take, SCAGA0_vld, SCAGA1_take;
-    logic  CMP_vld, CMP_pop;
-    logic  [15:0][31:0] Q_head;
-    assign Q_head = Q_Q[Q_tQ[4:0]];
+    logic  Q_emp, Q_pop, Q_free;
+    logic  [5:0] Q_hQ, Q_tQ, Q_fQ; //head and tail
+    logic  [31:0] Q_done;
 
     always_comb begin : Q_Q_Q
-        Q_emp       = Q_hQ == Q_tQ;
-        SCAGA1_take = ~COAL_vld   | COAL_awck;
-        SCAGA0_take = ~SCAGA0_vld | SCAGA1_take;
-        GEN_take    = ~GEN_vld    | SCAGA0_take;
-        CMP_pop     = CMP_vld & GEN_done & GEN_take;
-        Q_pop       = ~Q_emp & (~CMP_vld | CMP_pop);
+        Q_emp  = Q_hQ == Q_tQ;
+        Q_pop  = CMP1_take & ~Q_emp & ~CMP1_again & ~PICK_clash & ~CMP0_clash;
+        Q_free = Q_done[Q_fQ[4:0]];
     end : Q_Q_Q
+
+    logic [15:0][25:0] addr_hi;
+    logic [15:0][3:0]  addr_lo;
+    always_comb begin : ADDR_SPLIT
+        for (int i = 0; i < 16; i++) begin
+            addr_hi[i] = ADDR_addr[i][29:4];
+            addr_lo[i] = ADDR_addr[i][3:0];
+        end
+    end : ADDR_SPLIT
 
     always_ff @(posedge clk) begin : Q_WR
         if (ADDR_new) begin
-            Q_Q  [Q_hQ[4:0]]  <= ADDR_addr;
-            Q_msk[Q_hQ[4:0]]  <= ADDR_msk;
-            Q_tag[Q_hQ[4:0]]  <= ADDR_tag;
-            Q_data[Q_hQ[4:0]] <= ADDR_data;
+            Q_Q     [Q_hQ[4:0]] <= addr_hi;
+            Q_Q_lo  [Q_hQ[4:0]] <= addr_lo;
+            Q_Q_msk [Q_hQ[4:0]] <= ADDR_msk;
+            Q_Q_tag [Q_hQ[4:0]] <= ADDR_tag;
+            Q_Q_data[Q_hQ[4:0]] <= ADDR_data;
         end
     end : Q_WR
 
@@ -132,177 +136,166 @@ module COAL (
         if (!rst_n) begin
             Q_hQ     <= 6'h0;
             Q_tQ     <= 6'h0;
+            Q_fQ     <= 6'h0;
+            Q_done   <= 32'h0;
             Q_Q_full <= 1'b0;
         end else begin
-            Q_Q_full <= (Q_hQ - Q_tQ) >= 6'd22; //that always looks so weird
+            Q_Q_full <= (Q_hQ - Q_fQ) >= 6'd22; //that always looks so weird
             if (ADDR_new) begin
                 Q_hQ <= Q_hQ + 6'h1;
             end
             if (Q_pop) begin
                 Q_tQ <= Q_tQ + 6'h1;
             end
+            if (Q_free) begin
+                Q_fQ              <= Q_fQ + 6'h1;
+                Q_done[Q_fQ[4:0]] <= 1'b0;
+            end
+            if (CMP1_vld & CMP1_last & SCAGA0_take) begin
+                Q_done[CMP1_idx] <= 1'b1;
+            end
         end
     end : Q_PTR
 
-    //=> CMP (Compare) <=//
-    //Compare all the addresses to potentially merge them
-    //Also this is as symmetrical as age matrix is so i need to do only 66
-    //comparisons instead of 144, ill still have 144 ffs bc why not
-    logic [15:0][15:0] same; //1 if lane's i line is equal to lane's j line
-    always_ff @(posedge clk) begin : CMP
-        if (Q_pop) begin //i don't think it fits
-            for (int i = 0; i < 16; i++) begin
-                same[i][i] <= 1'b1;
-                for (int j = i + 1; j < 16; j++) begin
-                    same[i][j] <= (Q_head[i][29:4] == Q_head[j][29:4]);
-                    same[j][i] <= (Q_head[i][29:4] == Q_head[j][29:4]);
-                end
-            end
-        end
-    end : CMP
-
-    logic [15:0][31:0] CMP_addr, CMP_data;
-    logic [15:0] CMP_tag;
-    logic [15:0] CMP_msk;
-    always_ff @(posedge clk) begin : CMP_CRRY
-        if (Q_pop) begin
-            CMP_addr <= Q_head; //does this work?
-            CMP_data <= Q_data[Q_tQ[4:0]];
-            CMP_tag  <= Q_tag [Q_tQ[4:0]];
-            CMP_msk  <= Q_msk [Q_tQ[4:0]];
-        end
-    end : CMP_CRRY
-
-    always_ff @(posedge clk or negedge rst_n) begin : CMP_RST
-        if (!rst_n) begin
-            CMP_vld <= 1'b0;
-        end else if (Q_pop) begin
-            CMP_vld <= 1'b1;
-        end else if (CMP_pop) begin
-            CMP_vld <= 1'b0;
-        end
-    end : CMP_RST
-
-    //=> LEAD (Leaders) <=//
-    //Find leaders in that cycle and use them in the next one, as i assumed it
-    //doesn't fit into the same cycle. Next time i gotta test actually,
-    //actually why didn't i test it now this time?
-    //And yeah this is the same hot pick i use like everywhere
-    //ldrs is 1 for all lanes that still needs to be issued, i mean not issued
-    //but ykwim
-    logic [15:0] ldrs;
-    logic [0:0]  one_line;
-    always_comb begin : FIND_LDRS
-        ldrs     = CMP_msk;
-        one_line = 1'b1;
-        for (int i = 0; i < 16; i++) begin
-            for (int j = 0; j < i; j++) begin
-                ldrs[i]  = ldrs[i]  & ~(CMP_msk[j] & same[j][i]);
-                one_line = one_line & ~(CMP_msk[i] & CMP_msk[j] & ~same[j][i]);
-            end
-        end
-    end : FIND_LDRS
-
-    logic [15:0] LEAD_ldrs, pick;
-    always_ff @(posedge clk or negedge rst_n) begin : LEAD_LDR
-        if (!rst_n) begin
-            LEAD_ldrs <= 16'h0;
-            GEN_done  <= 1'b1;
-        end else if (CMP_pop) begin
-            LEAD_ldrs <= ldrs;
-            GEN_done  <= one_line;
-        end else if (GEN_take) begin
-            LEAD_ldrs <= LEAD_ldrs & ~pick;
-            //Well i glad i did popcount manually in xmum, or maybe not
-            //I didn't even know sv had such a macros, and popcount too, that
-            //nice ig.
-            GEN_done  <= $countones(LEAD_ldrs) <= 2;
-        end
-    end : LEAD_LDR
-
-    logic [0:0] LEAD_vld;
-    always_ff @(posedge clk or negedge rst_n) begin : LEAD_RST
-        if (!rst_n) begin
-            LEAD_vld <= 1'b0;
-        end else if (CMP_pop) begin
-            LEAD_vld <= 1'b1;
-        end else if (GEN_done & GEN_take) begin
-            LEAD_vld <= 1'b0;
-        end
-    end : LEAD_RST
-
-    logic [15:0][15:0] LEAD_same;
-    logic [15:0][31:0] LEAD_addr, LEAD_data;
-    logic [15:0] LEAD_tag;
-    always_ff @(posedge clk) begin : LEAD_CRRY
-        if (CMP_pop) begin
-            LEAD_same <= same;
-            LEAD_addr <= CMP_addr;
-            LEAD_data <= CMP_data;
-            LEAD_tag  <= CMP_tag;
-        end
-    end : LEAD_CRRY
-
-    //=> GEN (Generate) <=//
-    //Generate the final lines.
-    //And pick actualy picks the lanes to generate
-    logic [15:0] waiting, merged;
-    logic [25:0] pick_line;
+    //=> PICK (Pick the Leader) <=//
+    //So previosly this was CMP stage (its right below rn but whatever)
+    //however i realized that i was dumb asf, i compared every lane to every
+    //other but i used result only for leader's same lanes, which can be done
+    //in 16 cmps instead of 58 or whatever i was doing. This requires a minor
+    //rewrite but im good with that.
+    //As for PICK stage it picks
+    logic [15:0] left; //right
+    logic [15:0] pick, tag;
+    logic [4:0]  idx;
     always_comb begin : PICK_LANE
-        waiting   = ~served;
-        pick      = LEAD_ldrs & (~LEAD_ldrs + 16'h1);
-        merged    = 16'h0;
-        pick_line = 26'h0;
-        for (int i = 0; i < 16; i++) begin
-            merged    = merged    | (LEAD_same[i] & {16{pick[i]}});
-            pick_line = pick_line | (LEAD_addr[i][29:4] & {26{pick[i]}});
-        end
+        idx  = CMP1_again ? CMP1_idx  : Q_tQ[4:0]; //if not finished yet, continue, if finished - fetch new instr
+        left = CMP1_again ? CMP1_left : Q_Q_msk[Q_tQ[4:0]]; //and new mask
+        pick = left & (~left + 16'h1); //lowest bit, as usual
+        tag  = Q_Q_tag[idx];
     end : PICK_LANE
 
-    logic [25:0] GEN_line;
-    always_ff @(posedge clk or negedge rst_n) begin : GEN
-        if (!rst_n) begin
-            served <= 16'hFFFF;
-        end else begin
-            if (GEN_take & |waiting) begin
-                GEN_line <= pick_line;
-            end
-            if (CMP_pop) begin
-                served <= ~CMP_msk; //thats really nice
-            end else if (GEN_take) begin
-                served <= served | merged;
-            end
+    logic [15:0][25:0] PICK_lines;
+    logic [15:0] PICK_hot, PICK_left, PICK_tag;
+    logic [4:0]  PICK_idx;
+    always_ff @(posedge clk) begin : PICK_CRRY
+        if (CMP1_take) begin
+            PICK_lines <= Q_Q[idx];
+            PICK_hot   <= pick;
+            PICK_left  <= left;
+            PICK_tag   <= tag;
+            PICK_idx   <= idx;
         end
-    end : GEN
+    end : PICK_CRRY
 
-    always_ff @(posedge clk or negedge rst_n) begin : GEN_VALID
+    logic [0:0] PICK_vld;
+    always_ff @(posedge clk or negedge rst_n) begin : PICK_RST
         if (!rst_n) begin
-            GEN_vld <= 1'b0;
-        end else if (GEN_take) begin
-            GEN_vld <= LEAD_vld;
+            PICK_vld <= 1'b0;
+        end else if (CMP1_take) begin
+            PICK_vld <= CMP1_again | Q_pop;
         end
-    end : GEN_VALID
+    end : PICK_RST
 
-    logic [15:0] GEN_lmsk;
-    logic [0:0]  GEN_last;
-    logic [2:0]  GEN_op;
-    logic [4:0]  GEN_PACK;
-    logic [5:0]  GEN_rd;
-    logic [1:0]  GEN_slot;
-    logic [3:0]  GEN_addrlo [0:15];
-    logic [31:0] GEN_data   [0:15];
-    //Technically CRRY is valid here since it CRRYs it to the next module
-    always_ff @(posedge clk) begin : GEN_CRRY
-        if (GEN_take) begin
-            GEN_lmsk <= merged & waiting;
-            GEN_last <= GEN_done;
-            {GEN_op, GEN_PACK, GEN_rd, GEN_slot} <= LEAD_tag;
+    logic  PICK_clash;
+    assign PICK_clash = PICK_vld & |PICK_tag[14:13] & (PICK_tag[12:8] == tag[12:8]) & ~(PICK_tag[15] & tag[15]);
+
+    //=> CMP0 (Compare 0) <=//
+    //Compare all addresses only to one leader address, and merges ones with
+    //the same line. Thats much better than i had before
+    logic [25:0] pick_line;
+    always_comb begin : LDR_LINE
+        pick_line = 26'h0;
+        for (int i = 0; i < 16; i++) begin
+            pick_line = pick_line | (PICK_lines[i] & {26{PICK_hot[i]}});
+        end
+    end : LDR_LINE
+
+    //start CMP for a lower half, bc it just wouldn't fit as i discovered from
+    //previos version
+    logic [15:0][8:0] CMP0_same;
+    always_ff @(posedge clk) begin : CMP0
+        if (CMP1_take) begin
             for (int i = 0; i < 16; i++) begin
-                GEN_addrlo[i] <= LEAD_addr[i][3:0];
-                GEN_data  [i] <= LEAD_data[i];
+                for (int k = 0; k < 8; k++) begin
+                    CMP0_same[i][k] <= (PICK_lines[i][3*k +: 3] == pick_line[3*k +: 3]);
+                end
+                CMP0_same[i][8] <= (PICK_lines[i][25:24] == pick_line[25:24]);
             end
         end
-    end : GEN_CRRY
+    end : CMP0
+
+    logic [25:0] CMP0_line;
+    logic [15:0] CMP0_left, CMP0_tag;
+    logic [4:0]  CMP0_idx;
+    always_ff @(posedge clk) begin : CMP0_CRRY
+        if (CMP1_take) begin
+            CMP0_line <= pick_line;
+            CMP0_left <= PICK_left;
+            CMP0_tag  <= PICK_tag;
+            CMP0_idx  <= PICK_idx;
+        end
+    end : CMP0_CRRY
+
+    logic [0:0] CMP0_vld;
+    always_ff @(posedge clk or negedge rst_n) begin : CMP0_RST
+        if (!rst_n) begin
+            CMP0_vld <= 1'b0;
+        end else if (CMP1_take) begin
+            CMP0_vld <= PICK_vld;
+        end
+    end : CMP0_RST
+
+    logic  CMP0_clash;
+    assign CMP0_clash = CMP0_vld & |CMP0_tag[14:13] & (CMP0_tag[12:8] == tag[12:8]) & ~(CMP0_tag[15] & tag[15]);
+
+    //=> CMP1 (Compare 1) <=//
+    //Finish the CMP, its just that easy
+    logic [15:0] merged, left_aft;
+    always_comb begin : MERGE
+        for (int i = 0; i < 16; i++) begin
+            merged  [i] = CMP0_left[i] &  &CMP0_same[i];
+            left_aft[i] = CMP0_left[i] & ~&CMP0_same[i];
+        end
+    end : MERGE
+
+    logic  CMP1_vld, CMP1_again, CMP1_take;
+    assign CMP1_take = ~CMP1_vld | SCAGA0_take;
+    always_ff @(posedge clk or negedge rst_n) begin : CMP1_RST
+        if (!rst_n) begin
+            CMP1_vld   <= 1'b0;
+            CMP1_again <= 1'b0;
+        end else if (CMP1_take) begin
+            CMP1_vld   <= CMP0_vld;
+            CMP1_again <= CMP0_vld & |left_aft;
+        end
+    end : CMP1_RST
+
+    logic [25:0] CMP1_line;
+    logic [15:0] CMP1_lmsk, CMP1_left;
+    logic [0:0]  CMP1_last;
+    logic [0:0]  CMP1_isstck;
+    logic [2:0]  CMP1_op;
+    logic [4:0]  CMP1_PACK;
+    logic [5:0]  CMP1_rd;
+    logic [1:0]  CMP1_slot;
+    logic [4:0]  CMP1_idx;
+    logic [15:0][3:0] CMP1_addrlo;
+    always_ff @(posedge clk) begin : CMP1_CRRY
+        if (CMP1_take) begin
+            CMP1_line   <= CMP0_line;
+            CMP1_idx    <= CMP0_idx;
+            CMP1_addrlo <= Q_Q_lo[CMP0_idx];
+            CMP1_isstck <= ~|CMP0_tag[14:13];
+            {CMP1_op, CMP1_PACK, CMP1_rd, CMP1_slot} <= CMP0_tag;
+        end
+        if (CMP1_take) begin
+            CMP1_lmsk <= merged;
+            CMP1_left <= left_aft;
+            CMP1_last <= ~|left_aft;
+        end
+    end : CMP1_CRRY
+
+    assign served = ~CMP1_left; //lonely
 
     //=> SCAGA0 (Scatter or Gather) <=//
     //Here i thought COAL was done, but i forgot abotu scatter and gather
@@ -312,18 +305,22 @@ module COAL (
     //is, and for loads its fine but for store it isn't, i gotta reshuffle
     //them so every address is on own lane i can't fucking speak right now
     //just forget and read the code.
+
     //in the COAL i only scatter, and idk why stage is called SCAGA, actually
-    //i do know - i like that name.
+    //i do know - i like that name. Alright i was confused yesterday or
+    //something, it was weird, now im realizing that loads do have the same
+    //issue so glad i kept name SCAGA bc its actually valid now. And it
+    //doesn't require any changes, it just changes interface for a near future
     logic [3:0]  SCAGA0_src [0:15];
     logic [15:0] SCAGA0_we;
     always_ff @(posedge clk) begin : SCAGA0
         if (SCAGA0_take) begin
             SCAGA0_we <= 16'h0;
             for (int i = 15; i >= 0; i--) begin
-                if (~GEN_op[2]) begin
-                    if (GEN_lmsk[i]) begin
-                        SCAGA0_src[~|GEN_op[1:0] ? 4'(i) : GEN_addrlo[i]] <= 4'(i);
-                        SCAGA0_we [~|GEN_op[1:0] ? 4'(i) : GEN_addrlo[i]] <= 1'b1;
+                if (~CMP1_op[2]) begin
+                    if (CMP1_lmsk[i]) begin
+                        SCAGA0_src[CMP1_isstck ? 4'(i) : CMP1_addrlo[i]] <= 4'(i);
+                        SCAGA0_we [CMP1_isstck ? 4'(i) : CMP1_addrlo[i]] <= 1'b1;
                     end
                 end else begin //gather happens on load somewhere prolly
                     SCAGA0_src[i] <= 4'(i); //just CRRY
@@ -332,13 +329,15 @@ module COAL (
         end
     end : SCAGA0
 
-    always_ff @(posedge clk or negedge rst_n) begin : SCAGA0_VLD
+    logic  SCAGA0_vld, SCAGA0_take;
+    assign SCAGA0_take = ~SCAGA0_vld | SCAGA1_take;
+    always_ff @(posedge clk or negedge rst_n) begin : SCAGA0_RST
         if (!rst_n) begin
             SCAGA0_vld <= 1'b0;
         end else if (SCAGA0_take) begin
-            SCAGA0_vld <= GEN_vld;
+            SCAGA0_vld <= CMP1_vld;
         end
-    end : SCAGA0_VLD
+    end : SCAGA0_RST
 
     //CRRY everything else
     logic [25:0] SCAGA0_line;
@@ -347,15 +346,17 @@ module COAL (
     logic [15:0] SCAGA0_tag;
     logic [3:0]  SCAGA0_addrlo [0:15];
     logic [31:0] SCAGA0_data   [0:15];
+    logic [15:0][31:0] st_data;
+    assign st_data = Q_Q_data[CMP1_idx];
     always_ff @(posedge clk) begin : SCAGA0_CRRY
         if (SCAGA0_take) begin
-            SCAGA0_line <= GEN_line;
-            SCAGA0_lmsk <= GEN_lmsk;
-            SCAGA0_last <= GEN_last;
-            SCAGA0_tag  <= {GEN_op, GEN_PACK, GEN_rd, GEN_slot};
+            SCAGA0_line <= CMP1_line;
+            SCAGA0_lmsk <= CMP1_lmsk;
+            SCAGA0_last <= CMP1_last;
+            SCAGA0_tag  <= {CMP1_op, CMP1_PACK, CMP1_rd, CMP1_slot};
             for (int i = 0; i < 16; i++) begin
-                SCAGA0_addrlo[i] <= GEN_addrlo[i];
-                SCAGA0_data  [i] <= GEN_data[i];
+                SCAGA0_addrlo[i] <= CMP1_addrlo[i];
+                SCAGA0_data  [i] <= st_data[i];
             end
         end
     end : SCAGA0_CRRY
@@ -372,13 +373,15 @@ module COAL (
         end
     end : SCAGA1
 
-    always_ff @(posedge clk or negedge rst_n) begin : SCAGA1_VLD
+    logic  SCAGA1_take;
+    assign SCAGA1_take = ~COAL_vld | COAL_awck;
+    always_ff @(posedge clk or negedge rst_n) begin : SCAGA1_RST
         if (!rst_n) begin
             COAL_vld <= 1'b0;
         end else if (SCAGA1_take) begin
             COAL_vld <= SCAGA0_vld;
         end
-    end : SCAGA1_VLD
+    end : SCAGA1_RST
 
     always_ff @(posedge clk) begin : SCAGA1_CRRY
         if (SCAGA1_take) begin
