@@ -16,7 +16,6 @@ module DC (
     input logic [5:0]  COAL_rd,
     input logic [1:0]  COAL_slot,
 
-    //Am i gonna use the same one for DC and IC? Sure i think
     DC_PORT.client UC
 );
     //=> RD (Read Data) <=//
@@ -27,19 +26,28 @@ module DC (
     logic [63:0] refill_data;
     genvar bram;
     generate
-        for (bram = 0; bram < 8; bram++) begin : BRAM36
+        for (bram = 0; bram < 16; bram++) begin : BRAM36
             //if you are wondering why are those 64bit words, bc EMI sends refills in
             //in 64bits, actually with IC it ain't a problem.
-            //Alright i ran some numbers, we ball 512bit rsps now, hell yeah
-            (* ram_style = "block" *) logic [63:0] DC_data [0:4095];
+            //Alright i ran some numbers, we ball 512bit beat(!s) now, hell yeah
+            (* ram_style = "block" *) logic [31:0] DC_data [0:511];
             always_ff @(posedge clk) begin : IC_BRAM
                 if (refill_we & (refill_BRAM == 3'(bram))) begin
                     IC_data[refill_addr] <= refill_data;
                 end
-                RD_data[bram] <= IC_data[PC[9:1]];
+                RD_data[bram] <= IC_data[{cyc_line[7:0], bram]; //lane i needs for i bc of scaga dw
             end : IC_BRAM
         end : BRAM36
     endgenerate
+
+    (* ram_style = "distributed" *) logic [17:0] tags0 [0:255];
+    (* ram_style = "distributed" *) logic [17:0] tags1 [0:255];
+    logic [12:0] RD_tag [0:1];
+    initial begin //as shrimple as that
+        tags0 = '{default: '0};
+        tags1 = '{default: '0};
+    end
+
 
 
 
