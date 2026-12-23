@@ -246,6 +246,7 @@ module SAM (
             end
         end
     end : FIND_LCH
+
     assign lch_awck = |LCH_free;
     always_comb begin : LCH_ENC
         PACK_lch = 6'h3F;
