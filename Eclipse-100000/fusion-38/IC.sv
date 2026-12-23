@@ -21,8 +21,10 @@ module IC (
 
     //bundle of wires going into cache arbiter, and after cache arb the will go to the EMI
     //fusion hierarchy is kinda crazy actually, consider intruction from ddr3 going into GUCH
+    //Well gotta add COAL here too i suppose, memory is even more complex than i thought here,
+    //And its prolly gonna expand too, maybe?
     //DDR3 -> EMI -> MM_ARB -> IC -> SAM -> GUCH
-    MEM_PORT.client MM_ARB
+    IC_PORT.client UC
 );
 
     //=> RD (Read Data) <=//
@@ -156,8 +158,8 @@ module IC (
     logic [18:0] rsp_ln;
     logic [0:0]  rsp_frst, rsp_bram;
     always_comb begin : REFILL_BRAM
-        rsp_ln   = wait_lncpy[MM_ARB.rsp_id];
-        rsp_frst = MM_ARB.rsp_vld & (MM_ARB.rsp_beat == 3'h0);
+        rsp_ln   = wait_lncpy[UC.rsp_id];
+        rsp_frst = UC.rsp_vld & (UC.rsp_beat == 3'h0);
         if (refill_last & (refill_addr[8:3] == rsp_ln[5:0])) begin
             rsp_bram = ~refill_BRAM;
         end else begin
@@ -167,11 +169,11 @@ module IC (
 
     //as simple as that
     always_ff @(posedge clk) begin : REFILL
-        refill_addr <= {rsp_ln[5:0], MM_ARB.rsp_beat};
+        refill_addr <= {rsp_ln[5:0], UC.rsp_beat};
         refill_BRAM <= rsp_frst ? rsp_bram : refill_BRAM;
-        refill_data <= MM_ARB.rsp_data;
+        refill_data <= UC.rsp_data;
         refill_tag  <= rsp_ln[18:6];
-        req_ong     <= MM_ARB.rsp_id;
+        req_ong     <= UC.rsp_id;
     end : REFILL
 
     always_ff @(posedge clk or negedge rst_n) begin : REFILL_RST
@@ -180,10 +182,10 @@ module IC (
             refill_last <= 1'b0;
             refill_free <= 32'h0;
         end else begin
-            refill_we   <= MM_ARB.rsp_vld;
-            refill_last <= MM_ARB.rsp_vld & MM_ARB.rsp_last;
+            refill_we   <= UC.rsp_vld;
+            refill_last <= UC.rsp_vld & UC.rsp_last;
             for (int i = 0; i < 32; i++) begin
-                refill_free[i] <= MM_ARB.rsp_vld & MM_ARB.rsp_last & (MM_ARB.rsp_id == 5'(i));
+                refill_free[i] <= UC.rsp_vld & UC.rsp_last & (UC.rsp_id == 5'(i));
             end
         end
     end : REFILL_RST
@@ -234,7 +236,7 @@ module IC (
     logic [31:0] SEL_match;
     always_ff @(posedge clk) begin : QUEUER_SEL
         for (int i = 0; i < 32; i++) begin
-            SEL_match[i] <= wait_vld[i] & ~refill_free[i] & ~(MM_ARB.rsp_vld & MM_ARB.rsp_last & (MM_ARB.rsp_id == 5'(i))) & (&RD_peq[i])
+            SEL_match[i] <= wait_vld[i] & ~refill_free[i] & ~(UC.rsp_vld & UC.rsp_last & (UC.rsp_id == 5'(i))) & (&RD_peq[i])
                           & ~(MSS_new1 & (MSS_ent1 == 5'(i)));
         end
     end : QUEUER_SEL
@@ -358,7 +360,7 @@ module IC (
     (* ram_style = "distributed" *) logic [23:0] req_q [0:31];
     logic  [5:0]  req_wr, req_rd;
     logic  req_take, req_emp;
-    assign req_take = ~MM_ARB.req | MM_ARB.req_awck;
+    assign req_take = ~UC.req | UC.req_awck;
     assign req_emp  = req_wr == req_rd;
 
     always_ff @(posedge clk) begin : REQ_PUSH
@@ -371,13 +373,13 @@ module IC (
         if (!rst_n) begin
             req_wr     <= 6'h0;
             req_rd     <= 6'h0;
-            MM_ARB.req <= 1'b0;
+            UC.req     <= 1'b0;
         end else begin
             if (new_req) begin
                 req_wr <= req_wr + 6'h1;
             end
             if (req_take) begin
-                MM_ARB.req <= ~req_emp;
+                UC.req <= ~req_emp;
                 if (~req_emp) begin
                     req_rd <= req_rd + 6'h1;
                 end
@@ -397,10 +399,8 @@ module IC (
     always_ff @(posedge clk) begin : REQ_DATA
         if (req_take) begin
             //no more than 32 on flight request can be issued, simply bc there is no way
-            MM_ARB.req_we   <= 1'b0; //not writing anything
-            MM_ARB.req_line <= CODE_base + {7'h0, req_q[req_rd[4:0]][18:0]};
-            MM_ARB.req_id   <= req_q[req_rd[4:0]][23:19];
-            MM_ARB.wr_data  <= 64'hDeadD_BeeF; //worthy 24ffs
+            UC.req_line <= CODE_base + {7'h0, req_q[req_rd[4:0]][18:0]};
+            UC.req_id   <= req_q[req_rd[4:0]][23:19];
         end
     end : REQ_DATA
 endmodule
