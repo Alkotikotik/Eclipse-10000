@@ -83,10 +83,10 @@ module IC (
         RD_PACK <= PACK_PC;
     end : RD_CRRY
 
+    //Shortest one bc PC just arrives
     logic [18:0] wait_ln [0:31]; //wait line, max 32 entries
     logic [31:0] wait_vld;
     logic [6:0]  RD_peq  [0:31];
-    //Shortest one bc PC just arrives
     always_ff @(posedge clk) begin : QUEUER_RD
         for (int i = 0; i < 32; i++) begin
             for (int j = 0; j < 6; j++) begin

@@ -64,6 +64,7 @@ module COAL (
     output logic [5:0]  COAL_rd,
     output logic [1:0]  COAL_slot,
 
+    //to guess what
     input logic [4:0]   ARNA_size,
     input logic [31:0]  ARNA_rdata [0:15],
 
