@@ -51,6 +51,8 @@ module tb;
     COAL dut(.*);
     //nice connect
     ARNA arna(.cyc_line(cyc_line[8:0]), .COAL_op(COAL_op[1:0]), .*);
+    //straight to the DC too
+    DC dc()
 
     logic [15:0] got;
     always @(negedge clk) begin
