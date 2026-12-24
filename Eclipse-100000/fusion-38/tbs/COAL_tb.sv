@@ -10,7 +10,7 @@ module tb;
     logic [31:0] ras [0:15];
     logic [13:0] imm14;
     logic [15:0] mem_msk;
-    logic [2:0]  mem_op = 3'b110;
+    logic [2:0]  mem_op = 3'b111;
     logic [31:0] mem_data [0:15];
 
     logic [4:0]  mem_PACK;
@@ -22,7 +22,8 @@ module tb;
     logic Q_Q_full;
     logic bad_stack, bad_heap;
 
-    logic COAL_awck = 1; //for now
+    logic COAL_awck; //for now
+    assign COAL_awck = ARNA_awck | DC_awck;
     logic [25:0] cyc_line;
 
     logic COAL_vld;
@@ -40,6 +41,10 @@ module tb;
     logic ARNA_awck;
     logic [31:0] ARNA_rdata [0:15];
 
+    logic DC_awck, DC_miss;
+    logic [31:0] DC_out [0:15];
+    DC_PORT UC();
+
     logic GA_vld;
     logic [15:0] GA_lmsk;
     logic [31:0] GA_data [0:15];
@@ -52,7 +57,48 @@ module tb;
     //nice connect
     ARNA arna(.cyc_line(cyc_line[8:0]), .COAL_op(COAL_op[1:0]), .*);
     //straight to the DC too
-    DC dc()
+    DC dc(.*);
+
+    logic [1:0] DC_dly = 0;
+    always @(negedge clk) begin
+        if (COAL_vld & DC_awck) begin
+            $display("t=%4t DC row  line=%0d set=%0d tag=%0d hit0=%b hit1=%b raddr=%0d", $time, cyc_line, cyc_line[7:0], cyc_line[25:8], dc.hit0, dc.hit1, dc.raddr);
+        end
+        if (DC_dly[0]) $display("t=%4t DC miss=%b", $time, DC_miss);
+        if (DC_dly[1]) $display("t=%4t DC out  w0=%h w15=%h", $time, DC_out[0], DC_out[15]);
+        DC_dly = {DC_dly[0], COAL_vld & DC_awck};
+    end
+
+    //just a nice and simple fake UC
+    //req just needs to be pulsed btw
+    logic [25:0] UC_line;
+    logic [4:0]  UC_id;
+    logic [30:0] UC_q [$];
+    assign UC.req_awck = 1'b1;
+    always @(posedge clk) begin : FAKE_UC_Q
+        if (UC.req) begin
+            UC_q.push_back({UC.req_id, UC.req_line});
+            $display("t=%4t UC req  line=%0d id=%0d", $time, UC.req_line, UC.req_id);
+        end
+    end : FAKE_UC_Q
+
+    initial begin : FAKE_UC
+        UC.rsp_vld = 0;
+        forever begin
+            @(negedge clk);
+            UC.rsp_vld = 0;
+            if (UC_q.size() > 0) begin
+                {UC_id, UC_line} = UC_q.pop_front();
+                repeat ($urandom_range(5, 10)) @(negedge clk);
+                UC.rsp_vld = 1;
+                UC.rsp_id  = UC_id;
+                for (int i = 0; i < 16; i++) begin
+                    UC.bigass_rsp[i] = {2'b0, UC_line, 4'(i)} + 666;
+                end
+                $display("t=%4t UC rsp  line=%0d id=%0d", $time, UC_line, UC_id);
+            end
+        end
+    end : FAKE_UC
 
     logic [15:0] got;
     always @(negedge clk) begin
@@ -73,7 +119,7 @@ module tb;
                 ras[i] = 67 * (i/4) + 1000;
             end
             imm14 = 9234;
-            mem_msk = 12'hAAA;
+            mem_msk = 12'hABC;
 
             new_mem = 1;
             @(negedge clk);
@@ -82,7 +128,7 @@ module tb;
         repeat (16) @(negedge clk);
             @(negedge clk);
             for (int i = 0; i < 12; i++) begin
-                ras[i] = i * 798;
+                ras[i] = i * 56;
             end
             imm14 = 472;
             mem_msk = 12'hFFF;

@@ -18,14 +18,15 @@ module DC (
     input logic [5:0]  COAL_rd,
     input logic [1:0]  COAL_slot,
 
-    output logic [31:0] DC_out [0:15];
-    output logic DC_miss;
+    output logic [31:0] DC_out [0:15],
+    output logic DC_miss,
+    output logic DC_awck,
 
     DC_PORT.client UC
 );
     //=> RD (Read Data) <=//
     //Yup, shameless copy paste
-    logic [63:0] RD_data [0:1];
+    logic [31:0] RD_data [0:15];
     logic [2:0]  refill_we, refill_BRAM;
     logic [12:0] refill_addr;
     logic [63:0] refill_data;
@@ -40,11 +41,11 @@ module DC (
             //Alright i ran some numbers, we ball 512bit beat(!s) now, hell yeah
             (* ram_style = "block" *) logic [31:0] DC_data [0:511];
             always_ff @(posedge clk) begin : IC_BRAM
-                if (refill_we & (refill_BRAM == 3'(bram))) begin
-                    IC_data[refill_addr] <= refill_data;
+                if (UC.rsp_vld) begin
+                    DC_data[refill_addr] <= UC.bigass_rsp[bram];
                 end
-                RD_data[bram] <= IC_data[raddr]; //lane i needs word i bc of scaga dw
-                DC_out <= RD_data; //dly ofc
+                RD_data[bram] <= DC_data[raddr]; //lane i needs word i bc of scaga dw
+                DC_out[bram] <= RD_data[bram]; //dly ofc
             end : IC_BRAM
         end : BRAM36
     endgenerate
@@ -72,8 +73,50 @@ module DC (
     end : TAGGER
 
     always_ff @(posedge clk) begin
-        DC_miss <= ~(hit0 | hit1);
+        DC_miss <= ~(hit0 | hit1) & &COAL_op;
     end
 
+    logic [25:0] RD_cyc_line;
+    always_ff @(posedge clk) begin : RD_CRRY
+        RD_cyc_line <= cyc_line;
+    end : RD_CRRY
+
+    //DC is all ones
+    assign DC_awck = COAL_vld & &COAL_op;
+
+
+    //=> RSP (Response) <=//
+    //Refill the DC on the miss
+    //[30:26] - id, [25:0] cyc_line;
+    (* ram_style = "distributed" *) logic [30:0] req_q [0:31];
+    //how did i not thought of that before
+    logic  [4:0] reqq_t, reqq_h;
+
+    logic  reqq_emp, reqq_take;
+    assign reqq_emp  = (reqq_t == reqq_h);
+    assign reqq_take = (~UC.req | UC.req_awck) & ~reqq_emp;
+
+    always_ff @(posedge clk) begin : REQQ_PUSH
+        if (DC_miss) begin
+            req_q[reqq_h] <= {cur_id, RD_cyc_line};
+            reqq_h <= reqq_h + 1'b1;
+        end
+    end : REQQ_PUSH
+
+    logic [4:0] cur_id;
+    always_ff @(posedge clk or negedge rst_n) begin : RSPER
+        if (!rst_n) begin
+            cur_id <= 5'h0;
+        end else begin
+            UC.req <= 1'b0;
+            if (reqq_take) begin
+                UC.req <= 1'b1;
+                {UC.req_id, UC.req_line} <= req_q[reqq_t]; //beaut
+
+                cur_id <= cur_id + 5'h1; //a counter should be fine
+                reqq_t <= reqq_t + 5'h1;
+            end
+        end
+    end : RSPER
 
 endmodule
