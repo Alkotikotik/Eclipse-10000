@@ -78,8 +78,12 @@ module DC (
     end
 
     logic [25:0] RD_cyc_line;
+    logic [0:0]  RD_rply;
+    logic [4:0]  RD_slot;
     always_ff @(posedge clk) begin : RD_CRRY
         RD_cyc_line <= cyc_line;
+        RD_rply     <= RPLY_vld;
+        RD_slot     <= RPLY_slot;
     end : RD_CRRY
 
     //DC is all ones
@@ -143,11 +147,39 @@ module DC (
         end
     end : MRG_LINK
 
-    logic [4:0] cur_id;
+    //I had a simple 5 bit counter before, but i realized that since request
+    //come all at different times and latencies it can stall badly, like it
+    //can wrap back to the 0th after intiating 31st req, however 0th haven't
+    //finished yet, so it doesn't init new reqs. However, entries above
+    //0 might be free, so it would just stall for no reason. And this q should
+    //solve it
+    (* ram_style = "distributed" *) logic [4:0] free_q [0:31];
+    initial begin
+        for (int i = 0; i < 32; i++) begin
+            free_q[i] = 5'(i);
+        end
+    end
+
+    logic  [5:0] free_h, free_t, free_cnt;
+    logic  [4:0] cur_id;
+    logic  [0:0] free_push;
+    always_comb begin : FREE_QER
+        cur_id    = free_q[free_t[4:0]];
+        free_cnt  = free_h - free_t;
+        free_push = RD_rply & ~DC_miss;
+    end : FREE_QUER
+
+    always_ff @(posedge clk) begin : FREE_WR
+        if (free_push) begin
+            free_q[free_h[4:0]] <= RD_slot;
+        end
+    end : FREE_WR
+
     logic [0:0] RSP_vld;
     always_ff @(posedge clk or negedge rst_n) begin : RSPER
         if (!rst_n) begin
-            cur_id    <= 5'h0;
+            free_h    <= 6'd32;
+            free_t    <= 6'h0;
             wait_vld  <= 32'h0;
             wait_full <= 1'b0;
             RSP_vld   <= 1'b0;
@@ -162,13 +194,18 @@ module DC (
             end
             if (DC_miss) begin
                 wait_vld[cur_id] <= ~merge;
-                cur_id <= cur_id + 5'h1; //a counter should be fine
+            end
+            if (DC_miss & ~RD_rply) begin
+                free_t <= free_t + 6'h1;
+            end
+            if (free_push) begin
+                free_h <= free_h + 6'h1;
             end
             if (UC.rsp_vld) begin
                 wait_vld[UC.rsp_id] <= 1'b0;
                 //todo: rply later
             end
-            wait_full <= wait_vld[cur_id] | wait_vld[cur_id + 5'h1] | wait_vld[cur_id + 5'h2];
+            wait_full <= (free_cnt <= 6'd2);
             RSP_vld   <= UC.rsp_vld;
             refill_we <= RSP_vld;
         end
@@ -219,5 +256,8 @@ module DC (
     //=> RPLY (Replay) <=//
     //So on a miss i just resend missed request back to the DC
     //So it just runs again, but this time it hits bc dc has been refilled
-    (* ram_style = "distributed") logic [93:0] RPLY [0:31];
+    (* ram_style = "distributed" *) logic [93:0] RPLY [0:31];
+
+    logic [0:0] RPLY_vld;
+    logic [4:0] RPLY_slot;
 endmodule
