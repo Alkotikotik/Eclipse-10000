@@ -65,8 +65,17 @@ module COAL (
     output logic [1:0]  COAL_slot,
 
     //to guess what
-    input logic [4:0]   ARNA_size,
-    input logic [31:0]  ARNA_rdata [0:15],
+    input logic [0:0]  ARNA_awck
+    input logic [4:0]  ARNA_size,
+    input logic [31:0] ARNA_rdata [0:15],
+
+    //from something maybe, hopefully
+    input logic DC_awck,
+    input logic DC_miss,
+    input logic RPLY_vld
+    input logic [1:0]  RPLY_slot,
+    input logic [1:0]  DC_ms, //miss slot
+    input logic [31:0] DC_out [0:15],
 
     //final outputs to the SAM
     output logic [0:0]  GA_vld,
@@ -537,11 +546,16 @@ module COAL (
         end
     end : DLY0_CRRY
 
-    //=> DLY1 (Delay 1) <=//
+    //=> DLY1 (Delay 1) / RPLY (Replay)<=//
     //I reallylike word DLY actuall, honestly if you didn't noticed i love
     //acronyms and shortening words. I don't know why, maybe bc i consider
     //them unefficient, like Claude Shannon said, english is 25% efficient or
     //something.
+    //Double stage, not a huge fan of it, althought honestly i am a huge fan
+    //of it lmao. Essentially on a DC's miss COAL has to store all this bs
+    //about missed req like a lmsk and blah blah, that will go into lutram.
+    //And after req arrives and gets replayed by a DC COAL can send it back
+    //safe and sound.
     logic [0:0] DLY1_vld;
     always_ff @(posedge clk or negedge rst_n) begin : DLY1_RST
         if (!rst_n) begin
@@ -576,6 +590,15 @@ module COAL (
             DLY1_src1[i] <= DLY0_src[i][3:2];
         end
     end : DLY1_CRRY
+
+    (* ram_style = "distributed" *) logic [93:0] RPLY [0:31];
+    always_ff @(posedge clk) begin
+        if (DC_miss) begin
+            //DC_ms is either req_id or RD_slot on a double miss
+            //Whole src
+            RPLY[DC_ms] <= {DLY0_lmsk, DLY0_src, DLY0_tag};
+        end
+    end
 
     //=> GA (Gather) <=//
     //Tribute to my CPU

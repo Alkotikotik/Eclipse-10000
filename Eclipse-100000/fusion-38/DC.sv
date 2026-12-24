@@ -6,17 +6,9 @@ module DC (
     input logic rst_n,
 
     //From COAL
-    input logic [25:0] cyc_line,
-    input logic [0:0]  COAL_vld,
-    input logic [15:0] COAL_lmsk,
-    input logic [15:0] COAL_we,
-    input logic [31:0] COAL_data   [0:15],
-    input logic [3:0]  COAL_addrlo [0:15],
-    input logic [0:0]  COAL_last,
-    input logic [2:0]  COAL_op,
-    input logic [4:0]  COAL_PACK,
-    input logic [5:0]  COAL_rd,
-    input logic [1:0]  COAL_slot,
+    input  logic [25:0] cyc_line,
+    input  logic [0:0]  COAL_vld,
+    input  logic [2:0]  COAL_op,
 
     output logic [31:0] DC_out [0:15],
     output logic DC_miss,
@@ -152,7 +144,7 @@ module DC (
     //can wrap back to the 0th after intiating 31st req, however 0th haven't
     //finished yet, so it doesn't init new reqs. However, entries above
     //0 might be free, so it would just stall for no reason. And this q should
-    //solve it
+    //solve it, it holds free slot ids rather the reqs themselfs, which is neat ofc
     (* ram_style = "distributed" *) logic [4:0] free_q [0:31];
     initial begin
         for (int i = 0; i < 32; i++) begin
@@ -256,7 +248,9 @@ module DC (
     //=> RPLY (Replay) <=//
     //So on a miss i just resend missed request back to the DC
     //So it just runs again, but this time it hits bc dc has been refilled
-    (* ram_style = "distributed" *) logic [93:0] RPLY [0:31];
+    //Also im capping max allowed reqs at 32 using free_q. And 32 is not the
+    //natural cap whatsoever, worst case is 16 lanes * 32 PACKs * 2 slots = 1024 reqs
+    //Which im obviosely not building for because it will never happen. And im happy with 32
 
     logic [0:0] RPLY_vld;
     logic [4:0] RPLY_slot;
