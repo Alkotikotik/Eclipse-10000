@@ -215,4 +215,9 @@ module DC (
             tags1[refill_addr[8:1]] <= {1'b1, refill_tag};
         end
     end : TAG_WD1
+
+    //=> RPLY (Replay) <=//
+    //So on a miss i just resend missed request back to the DC
+    //So it just runs again, but this time it hits bc dc has been refilled
+    (* ram_style = "distributed") logic [93:0] RPLY [0:31];
 endmodule
