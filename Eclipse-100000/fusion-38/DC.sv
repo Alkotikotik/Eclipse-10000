@@ -90,8 +90,23 @@ module DC (
     //and does about 0.7% additional reqs from my testing, so it should be fine.
     //And it saves like ~300 LUTs if i were to use regular CAM (Content
     //addressed memory), like i did in the IC.
+    //Obv read and check happens in RD, and with a big of fwd its as fast as
+    //it needs to be.
     (* ram_style = "distributed" *) logic [24:0] MRG_TBL [0:63];
+    initial begin //not sure why am i doing that, but whatever
+        MRG_TBL = '{default: '0};
+    end
 
+    logic  [24:0] mrg_rd;
+    assign mrg_rd = MRG_TBL[cyc_line[5:0]];
+
+    logic [4:0]  RD_mrg_slot;
+    logic [0:0]  RD_merge, RD_fwd;
+    always_ff @(posedge clk) begin : RD_MRG
+        RD_mrg_slot <= mrg_rd[24:20];
+        RD_merge    <= (mrg_rd[19:0] == cyc_line[25:6]) & wait_vld[mrg_rd[24:20]];
+        RD_fwd      <= (cyc_line == RD_cyc_line) & DC_miss & (~merge | wait_vld[mrg_slot]);
+    end : RD_MRG
 
     //=> RSP (Response) <=//
     //Refill the DC on the miss
@@ -102,21 +117,34 @@ module DC (
     assign reqq_emp  = (reqq_t == reqq_h);
     assign reqq_take = (~UC.req | UC.req_awck) & ~reqq_emp;
 
-    (* ram_style = "distributed" *) logic [25:0] wait_ln [0:31];
-    logic [31:0] wait_vld;
-    logic [0:0]  wait_full;
+    (* ram_style = "distributed" *) logic [30:0] wait_ln [0:31];
+    (* ram_style = "distributed" *) logic [4:0]  MRG_TOP [0:31];
+    logic  [31:0] wait_vld;
+    logic  [0:0]  wait_full;
+
+    logic  [4:0] mrg_slot;
+    logic  [0:0] merge;
+    assign mrg_slot = RD_fwd ? RSP_head : RD_mrg_slot;
+    assign merge    = RD_fwd | RD_merge;
 
     always_ff @(posedge clk) begin : REQQ_PUSH
-        if (DC_miss) begin
+        if (DC_miss & ~merge) begin
             req_q[reqq_h] <= {cur_id, RD_cyc_line};
             reqq_h <= reqq_h + 1'b1;
 
-            wait_ln[cur_id] <= RD_cyc_line;
+            MRG_TBL[RD_cyc_line[5:0]] <= {cur_id, RD_cyc_line[25:6]};
         end
     end : REQQ_PUSH
 
-    logic [4:0]  cur_id;
-    logic [0:0]  RSP_vld;
+    always_ff @(posedge clk) begin : MRG_LINK
+        if (DC_miss) begin
+            wait_ln[cur_id] <= {MRG_TOP[mrg_slot], RD_cyc_line};
+            MRG_TOP[merge ? mrg_slot : cur_id] <= cur_id;
+        end
+    end : MRG_LINK
+
+    logic [4:0] cur_id;
+    logic [0:0] RSP_vld;
     always_ff @(posedge clk or negedge rst_n) begin : RSPER
         if (!rst_n) begin
             cur_id    <= 5'h0;
@@ -127,18 +155,13 @@ module DC (
         end else begin
             UC.req <= 1'b0;
             if (reqq_take) begin
-                if (RD_cyc_line[25:6] == MRG_data) begin
+                UC.req <= 1'b1;
+                {UC.req_id, UC.req_line} <= req_q[reqq_t]; //beaut
 
-                end else begin
-                    UC.req <= 1'b1;
-                    {UC.req_id, UC.req_line} <= req_q[reqq_t]; //beaut
-
-                    MRG_TBL[RD_cyc_line[5:0]] <= {cur_id, RD_cyc_line[25:6]};
-                    reqq_t <= reqq_t + 5'h1;
-                end
+                reqq_t <= reqq_t + 5'h1;
             end
             if (DC_miss) begin
-                wait_vld[cur_id] <= 1'b1;
+                wait_vld[cur_id] <= ~merge;
                 cur_id <= cur_id + 5'h1; //a counter should be fine
             end
             if (UC.rsp_vld) begin
@@ -152,8 +175,10 @@ module DC (
     end : RSPER
 
     logic [25:0] RSP_ln;
+    logic [4:0]  RSP_head;
     always_ff @(posedge clk) begin : RSP_CRRY
-        RSP_ln <= wait_ln[UC.rsp_id];
+        RSP_ln   <= wait_ln[UC.rsp_id][25:0];
+        RSP_head <= merge ? mrg_slot : cur_id;
     end : RSP_CRRY
 
     //=> FLIP (Flip the Strand) <=//
