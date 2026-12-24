@@ -85,6 +85,14 @@ module DC (
     //DC is all ones
     assign DC_awck = COAL_vld & &COAL_op & ~wait_full;
 
+    //For merging, top 5bits are req_id rest are cyc_line[25:6]
+    //Addresssed by cyc_line[5:0], it yields about 9 in 19million wrong merges,
+    //and does about 0.7% additional reqs from my testing, so it should be fine.
+    //And it saves like ~300 LUTs if i were to use regular CAM (Content
+    //addressed memory), like i did in the IC.
+    (* ram_style = "distributed" *) logic [24:0] MRG_TBL [0:63];
+
+
     //=> RSP (Response) <=//
     //Refill the DC on the miss
     //[30:26] - id, [25:0] cyc_line;
@@ -119,10 +127,15 @@ module DC (
         end else begin
             UC.req <= 1'b0;
             if (reqq_take) begin
-                UC.req <= 1'b1;
-                {UC.req_id, UC.req_line} <= req_q[reqq_t]; //beaut
+                if (RD_cyc_line[25:6] == MRG_data) begin
 
-                reqq_t <= reqq_t + 5'h1;
+                end else begin
+                    UC.req <= 1'b1;
+                    {UC.req_id, UC.req_line} <= req_q[reqq_t]; //beaut
+
+                    MRG_TBL[RD_cyc_line[5:0]] <= {cur_id, RD_cyc_line[25:6]};
+                    reqq_t <= reqq_t + 5'h1;
+                end
             end
             if (DC_miss) begin
                 wait_vld[cur_id] <= 1'b1;
@@ -130,7 +143,7 @@ module DC (
             end
             if (UC.rsp_vld) begin
                 wait_vld[UC.rsp_id] <= 1'b0;
-                //TODO: rply, later
+                //todo: rply later
             end
             wait_full <= wait_vld[cur_id] | wait_vld[cur_id + 5'h1] | wait_vld[cur_id + 5'h2];
             RSP_vld   <= UC.rsp_vld;
