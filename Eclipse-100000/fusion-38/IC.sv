@@ -211,7 +211,7 @@ module IC (
         end
     end : TAG_WD1
 
-    always_ff @(posedge clk or negedge rst_n) begin : TAG_VALID
+    always_ff @(posedge clk or negedge rst_n) begin : TAG_VALID //otherwise redef
         if (!rst_n) begin
             for (int i = 0; i < 64; i++) begin
                 tag_vld[i] <= 2'b00;

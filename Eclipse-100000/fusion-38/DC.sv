@@ -27,9 +27,8 @@ module DC (
     //=> RD (Read Data) <=//
     //Yup, shameless copy paste
     logic [31:0] RD_data [0:15];
-    logic [2:0]  refill_we, refill_BRAM;
-    logic [12:0] refill_addr;
-    logic [63:0] refill_data;
+    logic [0:0]  refill_we;
+    logic [8:0]  refill_addr;
     logic [8:0]  raddr;
     assign raddr = {cyc_line[7:0], hit1}; //this is just too good
 
@@ -41,11 +40,11 @@ module DC (
             //Alright i ran some numbers, we ball 512bit beat(!s) now, hell yeah
             (* ram_style = "block" *) logic [31:0] DC_data [0:511];
             always_ff @(posedge clk) begin : IC_BRAM
-                if (UC.rsp_vld) begin
+                if (refill_we) begin
                     DC_data[refill_addr] <= UC.bigass_rsp[bram];
                 end
                 RD_data[bram] <= DC_data[raddr]; //lane i needs word i bc of scaga dw
-                DC_out[bram] <= RD_data[bram]; //dly ofc
+                DC_out [bram] <= RD_data[bram]; //dly ofc
             end : IC_BRAM
         end : BRAM36
     endgenerate
@@ -57,8 +56,9 @@ module DC (
     //So address has a strand bit that should prevent the clashes. There are
     //two strands, and thus two tags array, for each strand. Btw this is just
     //a rebranding of my IC's way, i just didn't explain it properly there
-    (* ram_style = "distributed" *) logic [17:0] tags0 [0:255];
-    (* ram_style = "distributed" *) logic [17:0] tags1 [0:255];
+    //Tag vld is topbit which yeah bro just super cool
+    (* ram_style = "distributed" *) logic [18:0] tags0 [0:255];
+    (* ram_style = "distributed" *) logic [18:0] tags1 [0:255];
     logic [12:0] RD_tag [0:1];
     initial begin //as shrimple as that
         tags0 = '{default: '0};
@@ -68,12 +68,13 @@ module DC (
     //The strand is which bram's hit is it, if neither, its a miss
     logic hit0, hit1;
     always_comb begin : TAGGER
-        hit0 = (cyc_line[25:8] == tags0[cyc_line[7:0]]);
-        hit1 = (cyc_line[25:8] == tags1[cyc_line[7:0]]);
+        hit0 = ({1'b1, cyc_line[25:8]} == tags0[cyc_line[7:0]]);
+        hit1 = ({1'b1, cyc_line[25:8]} == tags1[cyc_line[7:0]]);
     end : TAGGER
 
+    logic tvld;
     always_ff @(posedge clk) begin
-        DC_miss <= ~(hit0 | hit1) & &COAL_op;
+        DC_miss <= ~(hit0 | hit1) & DC_awck;
     end
 
     logic [25:0] RD_cyc_line;
@@ -82,41 +83,98 @@ module DC (
     end : RD_CRRY
 
     //DC is all ones
-    assign DC_awck = COAL_vld & &COAL_op;
-
+    assign DC_awck = COAL_vld & &COAL_op & ~wait_full;
 
     //=> RSP (Response) <=//
     //Refill the DC on the miss
     //[30:26] - id, [25:0] cyc_line;
     (* ram_style = "distributed" *) logic [30:0] req_q [0:31];
-    //how did i not thought of that before
-    logic  [4:0] reqq_t, reqq_h;
-
+    logic  [4:0] reqq_t, reqq_h; //how did i not think of reqq before
     logic  reqq_emp, reqq_take;
     assign reqq_emp  = (reqq_t == reqq_h);
     assign reqq_take = (~UC.req | UC.req_awck) & ~reqq_emp;
+
+    (* ram_style = "distributed" *) logic [25:0] wait_ln [0:31];
+    logic [31:0] wait_vld;
+    logic [0:0]  wait_full;
 
     always_ff @(posedge clk) begin : REQQ_PUSH
         if (DC_miss) begin
             req_q[reqq_h] <= {cur_id, RD_cyc_line};
             reqq_h <= reqq_h + 1'b1;
+
+            wait_ln[cur_id] <= RD_cyc_line;
         end
     end : REQQ_PUSH
 
-    logic [4:0] cur_id;
+    logic [4:0]  cur_id;
+    logic [0:0]  RSP_vld;
     always_ff @(posedge clk or negedge rst_n) begin : RSPER
         if (!rst_n) begin
-            cur_id <= 5'h0;
+            cur_id    <= 5'h0;
+            wait_vld  <= 32'h0;
+            wait_full <= 1'b0;
+            RSP_vld   <= 1'b0;
+            refill_we <= 1'b0;
         end else begin
             UC.req <= 1'b0;
             if (reqq_take) begin
                 UC.req <= 1'b1;
                 {UC.req_id, UC.req_line} <= req_q[reqq_t]; //beaut
 
-                cur_id <= cur_id + 5'h1; //a counter should be fine
                 reqq_t <= reqq_t + 5'h1;
             end
+            if (DC_miss) begin
+                wait_vld[cur_id] <= 1'b1;
+                cur_id <= cur_id + 5'h1; //a counter should be fine
+            end
+            if (UC.rsp_vld) begin
+                wait_vld[UC.rsp_id] <= 1'b0;
+                //TODO: rply, later
+            end
+            wait_full <= wait_vld[cur_id] | wait_vld[cur_id + 5'h1] | wait_vld[cur_id + 5'h2];
+            RSP_vld   <= UC.rsp_vld;
+            refill_we <= RSP_vld;
         end
     end : RSPER
 
+    logic [25:0] RSP_ln;
+    always_ff @(posedge clk) begin : RSP_CRRY
+        RSP_ln <= wait_ln[UC.rsp_id];
+    end : RSP_CRRY
+
+    //=> FLIP (Flip the Strand) <=//
+    //So i intially wanted to do wain_ln as a q, however q assumes that
+    //requests come back in order, which is not always the case bc UC can
+    //miss. So the solution is to just flip strand on every refill for every
+    //tag, simple as that.
+    (* ram_style = "distributed" *) logic flip [0:255];
+    initial begin
+        flip = '{default: '0};
+    end
+
+    always_ff @(posedge clk) begin : FLIPPER
+        if (RSP_vld) begin //flipper indeed
+            flip[RSP_ln[7:0]] <= ~flip[RSP_ln[7:0]];
+        end
+    end : FLIPPER
+
+    logic [17:0] refill_tag;
+    always_ff @(posedge clk) begin : FLIP_CRRY
+        refill_addr <= {RSP_ln[7:0], flip[RSP_ln[7:0]]};
+        refill_tag  <= RSP_ln[25:8];
+    end : FLIP_CRRY
+
+    //its better to keep them in a separate always_ffs
+    always_ff @(posedge clk) begin : TAG_WD0
+        if (refill_we & ~refill_addr[0]) begin //and writing vld straight here, perfect
+            tags0[refill_addr[8:1]] <= {1'b1, refill_tag};
+        end
+    end : TAG_WD0
+
+    always_ff @(posedge clk) begin : TAG_WD1
+        if (refill_we & refill_addr[0]) begin
+            tags1[refill_addr[8:1]] <= {1'b1, refill_tag};
+        end
+    end : TAG_WD1
 endmodule
