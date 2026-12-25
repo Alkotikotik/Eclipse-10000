@@ -72,9 +72,10 @@ module COAL (
     //from something maybe, hopefully
     input logic DC_awck,
     input logic DC_miss,
+
     input logic RPLY_vld
-    input logic [1:0]  RPLY_slot,
-    input logic [1:0]  DC_ms, //miss slot
+    input logic [4:0]  RPLY_slot,
+    input logic [4:0]  DC_ms, //miss slot
     input logic [31:0] DC_out [0:15],
 
     //final outputs to the SAM
@@ -539,10 +540,12 @@ module COAL (
     logic [13:0] DLY0_tag;
     logic [3:0]  DLY0_src [0:15];
     always_ff @(posedge clk) begin : DLY0_CRRY
-        DLY0_lmsk <= COAL_lmsk;
-        DLY0_tag  <= {COAL_last, COAL_PACK, COAL_rd, COAL_slot};
+        //RPLY_vld is one when replayed value gets into DC read again. And
+        //when it does it, we move it back to here
+        DLY0_lmsk <= RPLY_vld ? RPLY[RPLY_slot][a:b] : COAL_lmsk;
+        DLY0_tag  <= RPLY_vld ? RPLY[RPLY_slot][c:d] : {COAL_last, COAL_PACK, COAL_rd, COAL_slot};
         for (int i = 0; i < 16; i++) begin
-            DLY0_src[i] <= COAL_op[0] ? COAL_addrlo[i] : 4'(i);
+            DLY0_src[i] <= RPLY_vld ? RPLY[RPLY_slot][e:f] : COAL_op[0] ? COAL_addrlo[i] : 4'(i);
         end
     end : DLY0_CRRY
 

@@ -111,7 +111,7 @@ module DC (
     logic  [4:0] reqq_t, reqq_h; //how did i not think of reqq before
     logic  reqq_emp, reqq_take;
     assign reqq_emp  = (reqq_t == reqq_h);
-    assign reqq_take = (~UC.req | UC.req_awck) & ~reqq_emp;
+    assign reqq_take = RPLY_vld | (~UC.req | UC.req_awck) & ~reqq_emp;
 
     (* ram_style = "distributed" *) logic [30:0] wait_ln [0:31];
     (* ram_style = "distributed" *) logic [4:0]  MRG_TOP [0:31];
@@ -178,14 +178,20 @@ module DC (
             refill_we <= 1'b0;
         end else begin
             UC.req <= 1'b0;
+            RPLY_vld <= 1'b0;
             if (reqq_take) begin
                 UC.req <= 1'b1;
-                {UC.req_id, UC.req_line} <= req_q[reqq_t]; //beaut
+                {UC.req_id, UC.req_line} <= RPLY_vld ? wait_ln[prev_reqid] : req_q[reqq_t]; //beaut
 
                 reqq_t <= reqq_t + 5'h1;
+                if (RPLY_vld) begin
+                    wait_ln //dec
+                end
             end
             if (DC_miss) begin
                 wait_vld[cur_id] <= ~merge;
+                //on double miss use existing RD_slot
+                DC_ms <= double_miss ? RD_slot : cur_id;
             end
             if (DC_miss & ~RD_rply) begin
                 free_t <= free_t + 6'h1;
@@ -195,7 +201,11 @@ module DC (
             end
             if (UC.rsp_vld) begin
                 wait_vld[UC.rsp_id] <= 1'b0;
-                //todo: rply later
+                //UC will be the first in priority chain here
+                if (wait_vld[UC.rsp_id]) begin
+                    RPLY_vld <= 1'b1;
+                    RPLY_slot <= wait_ln[UC.rsp_id]; //that does seem right
+                end
             end
             wait_full <= (free_cnt <= 6'd2);
             RSP_vld   <= UC.rsp_vld;
@@ -254,4 +264,6 @@ module DC (
 
     logic [0:0] RPLY_vld;
     logic [4:0] RPLY_slot;
+
+
 endmodule
