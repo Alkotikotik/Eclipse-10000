@@ -18,11 +18,11 @@ module DC (
 );
     //=> RD (Read Data) <=//
     //Yup, shameless copy paste
-    logic [31:0] RD_data [0:15];
-    logic [0:0]  refill_we;
-    logic [8:0]  refill_addr;
-    logic [8:0]  raddr;
-    assign raddr = {cyc_line[7:0], hit1}; //this is just too good
+    logic  [31:0] RD_data [0:15];
+    logic  [0:0]  refill_we;
+    logic  [8:0]  refill_addr;
+    logic  [8:0]  raddr;
+    assign raddr = RPLY_vld ? wait_ln[RPLY_slot] : {cyc_line[7:0], hit1}; //this is just too good
 
     genvar bram;
     generate
@@ -111,7 +111,7 @@ module DC (
     logic  [4:0] reqq_t, reqq_h; //how did i not think of reqq before
     logic  reqq_emp, reqq_take;
     assign reqq_emp  = (reqq_t == reqq_h);
-    assign reqq_take = RPLY_vld | (~UC.req | UC.req_awck) & ~reqq_emp;
+    assign reqq_take = (~UC.req | UC.req_awck) & ~reqq_emp;
 
     (* ram_style = "distributed" *) logic [30:0] wait_ln [0:31];
     (* ram_style = "distributed" *) logic [4:0]  MRG_TOP [0:31];
@@ -181,17 +181,13 @@ module DC (
             RPLY_vld <= 1'b0;
             if (reqq_take) begin
                 UC.req <= 1'b1;
-                {UC.req_id, UC.req_line} <= RPLY_vld ? wait_ln[prev_reqid] : req_q[reqq_t]; //beaut
+                {UC.req_id, UC.req_line} <= req_q[reqq_t]; //beaut
 
                 reqq_t <= reqq_t + 5'h1;
-                if (RPLY_vld) begin
-                    wait_ln //dec
-                end
             end
             if (DC_miss) begin
                 wait_vld[cur_id] <= ~merge;
-                //on double miss use existing RD_slot
-                DC_ms <= double_miss ? RD_slot : cur_id;
+
             end
             if (DC_miss & ~RD_rply) begin
                 free_t <= free_t + 6'h1;
@@ -215,10 +211,43 @@ module DC (
 
     logic [25:0] RSP_ln;
     logic [4:0]  RSP_head;
+    logic [4:0]  RSP_id;
     always_ff @(posedge clk) begin : RSP_CRRY
         RSP_ln   <= wait_ln[UC.rsp_id][25:0];
         RSP_head <= merge ? mrg_slot : cur_id;
+        RSP_id   <= UC.rsp_id;
     end : RSP_CRRY
+
+    //yet another q, third of fourth one in DC alone i think
+    //Anyways this one carries ids of any req
+    (* ram_style = "distributed" *) logic [4:0] land_q [0:31];
+    logic  [4:0] land_h, land_t, land_nxt;
+    logic  land_emp;
+    assign land_emp = (land_t == land_h);
+    assign land_nxt = land_q[land_t];
+
+    always_ff @(posedge clk) begin : LAND_WR
+        if (RSP_vld) begin
+            land_q[land_h] <= RSP_id;
+        end
+    end : LAND_WR
+
+    always_ff @(posedge clk or negedge rst_n) begin : LAND_PTR
+        if (!rst_n) begin
+            land_h <= 5'h0;
+            land_t <= 5'h0;
+        end else begin
+            if (RSP_vld) begin
+                land_h <= land_h + 5'h1;
+            end
+            if (land_take) begin
+                land_t <= land_t + 5'h1;
+            end
+        end
+    end : LAND_PTR
+
+    //on double miss use existing RD_slot, otherwise just current id
+    assign DC_ms = RD_rply ? RD_slot : cur_id;
 
     //=> FLIP (Flip the Strand) <=//
     //So i intially wanted to do wain_ln as a q, however q assumes that
@@ -264,6 +293,7 @@ module DC (
 
     logic [0:0] RPLY_vld;
     logic [4:0] RPLY_slot;
+    logic [0:0] land_take;
 
 
 endmodule
