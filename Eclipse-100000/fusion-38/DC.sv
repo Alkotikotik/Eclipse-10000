@@ -13,6 +13,7 @@ module DC (
     output logic [31:0] DC_out [0:15],
     output logic DC_miss,
     output logic DC_awck,
+    output logic [4:0] DC_ms,
 
     DC_PORT.client UC
 );
@@ -22,7 +23,9 @@ module DC (
     logic  [0:0]  refill_we;
     logic  [8:0]  refill_addr;
     logic  [8:0]  raddr;
-    assign raddr = RPLY_vld ? wait_ln[RPLY_slot] : {cyc_line[7:0], hit1}; //this is just too good
+    logic  [25:0] rd_line;
+    assign rd_line = RPLY_vld ? RPLY_line : cyc_line;
+    assign raddr   = {rd_line[7:0], hit1}; //this is just too good
 
     genvar bram;
     generate
@@ -60,8 +63,8 @@ module DC (
     //The strand is which bram's hit is it, if neither, its a miss
     logic hit0, hit1;
     always_comb begin : TAGGER
-        hit0 = ({1'b1, cyc_line[25:8]} == tags0[cyc_line[7:0]]);
-        hit1 = ({1'b1, cyc_line[25:8]} == tags1[cyc_line[7:0]]);
+        hit0 = ({1'b1, rd_line[25:8]} == tags0[rd_line[7:0]]);
+        hit1 = ({1'b1, rd_line[25:8]} == tags1[rd_line[7:0]]);
     end : TAGGER
 
     logic tvld;
@@ -73,7 +76,7 @@ module DC (
     logic [0:0]  RD_rply;
     logic [4:0]  RD_slot;
     always_ff @(posedge clk) begin : RD_CRRY
-        RD_cyc_line <= cyc_line;
+        RD_cyc_line <= rd_line;
         RD_rply     <= RPLY_vld;
         RD_slot     <= RPLY_slot;
     end : RD_CRRY
@@ -94,14 +97,14 @@ module DC (
     end
 
     logic  [24:0] mrg_rd;
-    assign mrg_rd = MRG_TBL[cyc_line[5:0]];
+    assign mrg_rd = MRG_TBL[rd_line[5:0]];
 
     logic [4:0]  RD_mrg_slot;
     logic [0:0]  RD_merge, RD_fwd;
     always_ff @(posedge clk) begin : RD_MRG
         RD_mrg_slot <= mrg_rd[24:20];
-        RD_merge    <= (mrg_rd[19:0] == cyc_line[25:6]) & wait_vld[mrg_rd[24:20]];
-        RD_fwd      <= (cyc_line == RD_cyc_line) & DC_miss & (~merge | wait_vld[mrg_slot]);
+        RD_merge    <= (mrg_rd[19:0] == rd_line[25:6]) & wait_vld[mrg_rd[24:20]];
+        RD_fwd      <= (rd_line == RD_cyc_line) & DC_miss & (~merge | wait_vld[mrg_slot]);
     end : RD_MRG
 
     //=> RSP (Response) <=//
@@ -125,17 +128,17 @@ module DC (
 
     always_ff @(posedge clk) begin : REQQ_PUSH
         if (DC_miss & ~merge) begin
-            req_q[reqq_h] <= {cur_id, RD_cyc_line};
+            req_q[reqq_h] <= {DC_ms, RD_cyc_line};
             reqq_h <= reqq_h + 1'b1;
 
-            MRG_TBL[RD_cyc_line[5:0]] <= {cur_id, RD_cyc_line[25:6]};
+            MRG_TBL[RD_cyc_line[5:0]] <= {DC_ms, RD_cyc_line[25:6]};
         end
     end : REQQ_PUSH
 
     always_ff @(posedge clk) begin : MRG_LINK
         if (DC_miss) begin
-            wait_ln[cur_id] <= {MRG_TOP[mrg_slot], RD_cyc_line};
-            MRG_TOP[merge ? mrg_slot : cur_id] <= cur_id;
+            wait_ln[DC_ms] <= {MRG_TOP[mrg_slot], RD_cyc_line};
+            MRG_TOP[merge ? mrg_slot : DC_ms] <= DC_ms;
         end
     end : MRG_LINK
 
@@ -186,7 +189,7 @@ module DC (
                 reqq_t <= reqq_t + 5'h1;
             end
             if (DC_miss) begin
-                wait_vld[cur_id] <= ~merge;
+                wait_vld[DC_ms] <= ~merge;
 
             end
             if (DC_miss & ~RD_rply) begin
@@ -198,10 +201,6 @@ module DC (
             if (UC.rsp_vld) begin
                 wait_vld[UC.rsp_id] <= 1'b0;
                 //UC will be the first in priority chain here
-                if (wait_vld[UC.rsp_id]) begin
-                    RPLY_vld <= 1'b1;
-                    RPLY_slot <= wait_ln[UC.rsp_id]; //that does seem right
-                end
             end
             wait_full <= (free_cnt <= 6'd2);
             RSP_vld   <= UC.rsp_vld;
@@ -214,7 +213,7 @@ module DC (
     logic [4:0]  RSP_id;
     always_ff @(posedge clk) begin : RSP_CRRY
         RSP_ln   <= wait_ln[UC.rsp_id][25:0];
-        RSP_head <= merge ? mrg_slot : cur_id;
+        RSP_head <= merge ? mrg_slot : DC_ms;
         RSP_id   <= UC.rsp_id;
     end : RSP_CRRY
 
@@ -293,6 +292,7 @@ module DC (
 
     logic [0:0] RPLY_vld;
     logic [4:0] RPLY_slot;
+    logic [25:0] RPLY_line;
     logic [0:0] land_take;
 
 
