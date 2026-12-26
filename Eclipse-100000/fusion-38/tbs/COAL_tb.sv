@@ -3,7 +3,7 @@ module tb;
     //write a tbs and test modules for me so yeah i am guilty of that. But
     //i will try to write tbs myself from that point on
     //Command
-    //***erilator --binary --timing --trace -Wno-fatal -Wno-lint -Wno-style --top-module tb --Mdir /tmp/coal COAL.sv tbs/COAL_tb.sv && /tmp/coal/Vtb
+    //***ilator --binary --timing --trace -Wno-fatal -Wno-lint -Wno-style --top-module tb --Mdir /tmp/coal DC_PORT.sv ARNA.sv DC.sv COAL.sv tbs/COAL_tb.sv && /tmp/coal/Vtb
     logic clk = 0, rst_n = 0;
     always #5 clk = ~clk;
 
@@ -42,6 +42,10 @@ module tb;
     logic [31:0] ARNA_rdata [0:15];
 
     logic DC_awck, DC_miss;
+    logic [4:0] DC_ms;
+    logic RPLY_vld;
+    logic [4:0] RPLY_slot;
+    logic DC_clr = 0;
     logic [31:0] DC_out [0:15];
     DC_PORT UC();
 
@@ -67,6 +71,14 @@ module tb;
         if (DC_dly[0]) $display("t=%4t DC miss=%b", $time, DC_miss);
         if (DC_dly[1]) $display("t=%4t DC out  w0=%h w15=%h", $time, DC_out[0], DC_out[15]);
         DC_dly = {DC_dly[0], COAL_vld & DC_awck};
+        if (RPLY_vld) $display("t=%4t RPLY    line=%0d slot=%0d", $time, dc.RPLY_line, RPLY_slot);
+        if (GA_vld) begin
+            $write("t=%4t GA      last=%b lmsk=%b data-666:", $time, GA_last, GA_lmsk);
+            for (int i = 0; i < 16; i++) begin
+                if (GA_lmsk[i]) $write(" [%0d]=%0d", i, GA_data[i] - 666);
+            end
+            $write("\n");
+        end
     end
 
     //just a nice and simple fake UC
@@ -136,7 +148,7 @@ module tb;
             new_mem = 1;
             @(negedge clk);
             new_mem = 0;
-        repeat (32) @(negedge clk);
+        repeat (300) @(negedge clk);
         $finish;
 
     end

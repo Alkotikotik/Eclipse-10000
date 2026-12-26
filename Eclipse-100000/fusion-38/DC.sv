@@ -14,6 +14,14 @@ module DC (
     output logic DC_miss,
     output logic DC_awck,
     output logic [4:0] DC_ms,
+    output logic [0:0] RPLY_vld,
+    output logic [4:0] RPLY_slot,
+
+    //So on a new kernel launch MM sends a signal to the DC to clear up its
+    //tags so they don't overlap or anything. Actually it should be done on
+    //any kernel launch, not just a new one, yes it sucks, but well what can
+    //we do
+    input logic DC_clr,
 
     DC_PORT.client UC
 );
@@ -52,24 +60,52 @@ module DC (
     //two strands, and thus two tags array, for each strand. Btw this is just
     //a rebranding of my IC's way, i just didn't explain it properly there
     //Tag vld is topbit which yeah bro just super cool
-    (* ram_style = "distributed" *) logic [18:0] tags0 [0:255];
-    (* ram_style = "distributed" *) logic [18:0] tags1 [0:255];
     logic [12:0] RD_tag [0:1];
-    initial begin //as shrimple as that
-        tags0 = '{default: '0};
-        tags1 = '{default: '0};
-    end
+    logic [18:0] tag0_rd [0:3];
+    logic [18:0] tag1_rd [0:3];
+
+    //Why not just do regular lutram array? Well thats what i had before,
+    //however cleansing was taking 256cycles, which is a little bit too much.
+    //And by splitting it into 4 separate banks I can clear up 4x2 strands in
+    //one cycle instead of 1x2. Hence cleansing is now 64 cycles, which is
+    //a nice change imo
+    genvar bank;
+    generate
+        for (bank = 0; bank < 4; bank++) begin : TAG_BANK
+            (* ram_style = "distributed" *) logic [18:0] tags0 [0:63];
+            (* ram_style = "distributed" *) logic [18:0] tags1 [0:63];
+            initial begin //as shrimple as that
+                tags0 = '{default: '0};
+                tags1 = '{default: '0};
+            end
+            assign tag0_rd[bank] = tags0[rd_line[5:0]];
+            assign tag1_rd[bank] = tags1[rd_line[5:0]];
+
+            //its better to keep them in a separate always_ffs
+            always_ff @(posedge clk) begin : TAG_WD0
+                if (clr_we | (refill_we & ~refill_addr[0] & (refill_addr[8:7] == 2'(bank)))) begin //and writing vld straight here, perfect
+                    tags0[tag_set] <= {~clr_we, refill_tag};
+                end
+            end : TAG_WD0
+
+            always_ff @(posedge clk) begin : TAG_WD1
+                if (clr_we | (refill_we & refill_addr[0] & (refill_addr[8:7] == 2'(bank)))) begin
+                    tags1[tag_set] <= {~clr_we, refill_tag};
+                end
+            end : TAG_WD1
+        end : TAG_BANK
+    endgenerate
 
     //The strand is which bram's hit is it, if neither, its a miss
     logic hit0, hit1;
     always_comb begin : TAGGER
-        hit0 = ({1'b1, rd_line[25:8]} == tags0[rd_line[7:0]]);
-        hit1 = ({1'b1, rd_line[25:8]} == tags1[rd_line[7:0]]);
+        hit0 = ({1'b1, rd_line[25:8]} == tag0_rd[rd_line[7:6]]);
+        hit1 = ({1'b1, rd_line[25:8]} == tag1_rd[rd_line[7:6]]);
     end : TAGGER
 
     logic tvld;
     always_ff @(posedge clk) begin
-        DC_miss <= ~(hit0 | hit1) & DC_awck;
+        DC_miss <= ~(hit0 | hit1) & (DC_awck | RPLY_vld);
     end
 
     logic [25:0] RD_cyc_line;
@@ -82,7 +118,7 @@ module DC (
     end : RD_CRRY
 
     //DC is all ones
-    assign DC_awck = COAL_vld & &COAL_op & ~wait_full;
+    assign DC_awck = COAL_vld & &COAL_op & ~wait_full & ~RPLY_vld & ~clr_vld;
 
     //For merging, top 5bits are req_id rest are cyc_line[25:6]
     //Addresssed by cyc_line[5:0], it yields about 9 in 19million wrong merges,
@@ -158,7 +194,7 @@ module DC (
     logic  [5:0] free_h, free_t, free_cnt;
     logic  [4:0] cur_id;
     logic  [0:0] free_push;
-    always_comb begin : FREE_QER
+    always_comb begin : FREE_QUER
         cur_id    = free_q[free_t[4:0]];
         free_cnt  = free_h - free_t;
         free_push = RD_rply & ~DC_miss;
@@ -181,7 +217,6 @@ module DC (
             refill_we <= 1'b0;
         end else begin
             UC.req <= 1'b0;
-            RPLY_vld <= 1'b0;
             if (reqq_take) begin
                 UC.req <= 1'b1;
                 {UC.req_id, UC.req_line} <= req_q[reqq_t]; //beaut
@@ -217,34 +252,6 @@ module DC (
         RSP_id   <= UC.rsp_id;
     end : RSP_CRRY
 
-    //yet another q, third of fourth one in DC alone i think
-    //Anyways this one carries ids of any req
-    (* ram_style = "distributed" *) logic [4:0] land_q [0:31];
-    logic  [4:0] land_h, land_t, land_nxt;
-    logic  land_emp;
-    assign land_emp = (land_t == land_h);
-    assign land_nxt = land_q[land_t];
-
-    always_ff @(posedge clk) begin : LAND_WR
-        if (RSP_vld) begin
-            land_q[land_h] <= RSP_id;
-        end
-    end : LAND_WR
-
-    always_ff @(posedge clk or negedge rst_n) begin : LAND_PTR
-        if (!rst_n) begin
-            land_h <= 5'h0;
-            land_t <= 5'h0;
-        end else begin
-            if (RSP_vld) begin
-                land_h <= land_h + 5'h1;
-            end
-            if (land_take) begin
-                land_t <= land_t + 5'h1;
-            end
-        end
-    end : LAND_PTR
-
     //on double miss use existing RD_slot, otherwise just current id
     assign DC_ms = RD_rply ? RD_slot : cur_id;
 
@@ -270,18 +277,88 @@ module DC (
         refill_tag  <= RSP_ln[25:8];
     end : FLIP_CRRY
 
-    //its better to keep them in a separate always_ffs
-    always_ff @(posedge clk) begin : TAG_WD0
-        if (refill_we & ~refill_addr[0]) begin //and writing vld straight here, perfect
-            tags0[refill_addr[8:1]] <= {1'b1, refill_tag};
-        end
-    end : TAG_WD0
+    //The cleansing takes up 256 cycles, which is a lot, but it writes both
+    //tags to zero in one cycle and there aren't much more write ports, so
+    //each nothing we can do. Also kernel launch is kinda slow anyways bc of
+    //KURV init and stuff. There actually is something we can do i raelized,
+    //so i did it, 4banks above
+    logic  [0:0] clr_vld;
+    logic  [5:0] clr_set;
+    logic  [0:0] clr_we;
+    assign clr_we = clr_vld & (free_cnt == 6'd32);
 
-    always_ff @(posedge clk) begin : TAG_WD1
-        if (refill_we & refill_addr[0]) begin
-            tags1[refill_addr[8:1]] <= {1'b1, refill_tag};
+    always_ff @(posedge clk or negedge rst_n) begin : CLEANSER
+        if (!rst_n) begin
+            clr_vld <= 1'b0;
+            clr_set <= 6'h0;
+        end else if (DC_clr) begin
+            clr_vld <= 1'b1;
+            clr_set <= 6'h0;
+        end else if (clr_we) begin
+            clr_vld <= ~&clr_set;
+            clr_set <= clr_set + 6'h1;
         end
-    end : TAG_WD1
+    end : CLEANSER
+
+    logic  [5:0] tag_set;
+    assign tag_set = clr_we ? clr_set : refill_addr[6:1];
+
+    //=> ARR (Arrived line) <=//
+    //yet another q, third of fourth one in DC alone i think
+    //Anyways this one carries ids of any req
+    //So line arrives basically on a UC.rsp_vld and when it does someone has
+    //to check who was waiting for this line. And ARR walks through the list
+    //of ids who were waiting and "wakes them up" so this is similar to IC's
+    //waking up proccess.
+    (* ram_style = "distributed" *) logic [4:0] arr_q [0:31];
+    logic  [4:0] arr_h, arr_t, arr_nxt;
+    logic  arr_emp;
+    assign arr_emp = (arr_t == arr_h);
+    assign arr_nxt = arr_q[arr_t];
+
+    always_ff @(posedge clk) begin : ARR_WR
+        if (RSP_vld) begin
+            arr_q[arr_h] <= RSP_id;
+        end
+    end : ARR_WR
+
+    always_ff @(posedge clk or negedge rst_n) begin : ARR_PTR
+        if (!rst_n) begin
+            arr_h <= 5'h0;
+            arr_t <= 5'h0;
+        end else begin
+            if (RSP_vld) begin
+                arr_h <= arr_h + 5'h1;
+            end
+            if (arr_take) begin
+                arr_t <= arr_t + 5'h1;
+            end
+        end
+    end : ARR_PTR
+
+    logic  [0:0]  ARR_vld;
+    logic  [4:0]  ARR_slot, ARR_id;
+    logic  [30:0] arr_ln;
+    logic  arr_last, arr_take;
+    assign arr_ln   = wait_ln[ARR_slot];
+    assign arr_last = (ARR_slot == ARR_id);
+    assign arr_take = ~arr_emp & (~ARR_vld | arr_last);
+
+    always_ff @(posedge clk or negedge rst_n) begin : ARR_RST
+        if (!rst_n) begin
+            ARR_vld <= 1'b0;
+        end else begin
+            ARR_vld <= arr_take | (ARR_vld & ~arr_last);
+        end
+    end : ARR_RST
+
+    //It takes it from either merged table or wait_ln
+    always_ff @(posedge clk) begin : ARR_WALK
+        ARR_slot <= arr_take ? MRG_TOP[arr_nxt] : arr_ln[30:26];
+        if (arr_take) begin
+            ARR_id <= arr_nxt;
+        end
+    end : ARR_WALK
 
     //=> RPLY (Replay) <=//
     //So on a miss i just resend missed request back to the DC
@@ -289,11 +366,17 @@ module DC (
     //Also im capping max allowed reqs at 32 using free_q. And 32 is not the
     //natural cap whatsoever, worst case is 16 lanes * 32 PACKs * 2 slots = 1024 reqs
     //Which im obviosely not building for because it will never happen. And im happy with 32
+    always_ff @(posedge clk or negedge rst_n) begin : RPLY_RST
+        if (!rst_n) begin
+            RPLY_vld <= 1'b0;
+        end else begin
+            RPLY_vld <= ARR_vld;
+        end
+    end : RPLY_RST
 
-    logic [0:0] RPLY_vld;
-    logic [4:0] RPLY_slot;
     logic [25:0] RPLY_line;
-    logic [0:0] land_take;
-
-
+    always_ff @(posedge clk) begin : RPLY_CRRY
+        RPLY_slot <= ARR_slot;
+        RPLY_line <= arr_ln[25:0];
+    end : RPLY_CRRY
 endmodule

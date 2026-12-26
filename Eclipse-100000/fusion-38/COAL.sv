@@ -65,7 +65,7 @@ module COAL (
     output logic [1:0]  COAL_slot,
 
     //to guess what
-    input logic [0:0]  ARNA_awck
+    input logic [0:0]  ARNA_awck,
     input logic [4:0]  ARNA_size,
     input logic [31:0] ARNA_rdata [0:15],
 
@@ -73,7 +73,7 @@ module COAL (
     input logic DC_awck,
     input logic DC_miss,
 
-    input logic RPLY_vld
+    input logic RPLY_vld,
     input logic [4:0]  RPLY_slot,
     input logic [4:0]  DC_ms, //miss slot
     input logic [31:0] DC_out [0:15],
@@ -453,7 +453,7 @@ module COAL (
     logic [1:0]  SCAGA_src1 [0:15];
     always_comb begin : SCAGA
         for (int i = 0; i < 16; i++) begin
-            SCAGA_in  [i] = DLY1_vld ? ARNA_rdata[i] : SCAGA0_data[{i[1:0], i[3:2]}];
+            SCAGA_in  [i] = DLY1_vld ? (DLY1_isDC ? DC_out[i] : ARNA_rdata[i]) : SCAGA0_data[{i[1:0], i[3:2]}];
             SCAGA_src0[i] = DLY1_vld ? DLY1_src0 [i] : SCAGA0_src0[i];
             SCAGA_src1[i] = DLY1_vld ? DLY1_src1 [i] : SCAGA0_src1[i];
         end
@@ -478,7 +478,7 @@ module COAL (
     end : SCAGA1
 
     logic  SCAGA1_take;
-    assign SCAGA1_take = ~COAL_vld | COAL_awck;
+    assign SCAGA1_take = ~COAL_vld | (COAL_awck & ~RPLY_vld);
     always_ff @(posedge clk or negedge rst_n) begin : SCAGA1_RST
         if (!rst_n) begin
             COAL_vld <= 1'b0;
@@ -532,21 +532,23 @@ module COAL (
         if (!rst_n) begin
             DLY0_vld <= 1'b0;
         end else begin
-            DLY0_vld <= COAL_vld & COAL_op[2] & ~COAL_op[1];
+            DLY0_vld <= RPLY_vld | DC_awck | (ARNA_awck & COAL_op[2]);
         end
     end : DLY0_RST
 
     logic [15:0] DLY0_lmsk;
     logic [13:0] DLY0_tag;
-    logic [3:0]  DLY0_src [0:15];
+    logic [15:0][3:0] DLY0_src;
+    logic [0:0]  DLY0_isDC;
     always_ff @(posedge clk) begin : DLY0_CRRY
         //RPLY_vld is one when replayed value gets into DC read again. And
         //when it does it, we move it back to here
-        DLY0_lmsk <= RPLY_vld ? RPLY[RPLY_slot][a:b] : COAL_lmsk;
-        DLY0_tag  <= RPLY_vld ? RPLY[RPLY_slot][c:d] : {COAL_last, COAL_PACK, COAL_rd, COAL_slot};
+        DLY0_lmsk <= RPLY_vld ? RPLY[RPLY_slot][93:78] : COAL_lmsk;
+        DLY0_tag  <= RPLY_vld ? RPLY[RPLY_slot][13:0] : {COAL_last, COAL_PACK, COAL_rd, COAL_slot};
         for (int i = 0; i < 16; i++) begin
-            DLY0_src[i] <= RPLY_vld ? RPLY[RPLY_slot][e:f] : COAL_op[0] ? COAL_addrlo[i] : 4'(i);
+            DLY0_src[i] <= RPLY_vld ? RPLY[RPLY_slot][4*i + 14 +: 4] : COAL_op[0] ? COAL_addrlo[i] : 4'(i);
         end
+        DLY0_isDC <= RPLY_vld | DC_awck;
     end : DLY0_CRRY
 
     //=> DLY1 (Delay 1) / RPLY (Replay)<=//
@@ -564,7 +566,7 @@ module COAL (
         if (!rst_n) begin
             DLY1_vld <= 1'b0;
         end else begin
-            DLY1_vld <= DLY0_vld;
+            DLY1_vld <= DLY0_vld & ~DC_miss;
         end
     end : DLY1_RST
 
@@ -583,11 +585,13 @@ module COAL (
 
     logic [15:0] DLY1_lmsk;
     logic [13:0] DLY1_tag;
+    logic [0:0]  DLY1_isDC;
     logic [1:0]  DLY1_src0 [0:15];
     logic [1:0]  DLY1_src1 [0:15];
     always_ff @(posedge clk) begin : DLY1_CRRY
         DLY1_lmsk <= DLY0_lmsk;
         DLY1_tag  <= DLY0_tag;
+        DLY1_isDC <= DLY0_isDC;
         for (int i = 0; i < 16; i++) begin
             DLY1_src0[i] <= ga_src0[i];
             DLY1_src1[i] <= DLY0_src[i][3:2];
