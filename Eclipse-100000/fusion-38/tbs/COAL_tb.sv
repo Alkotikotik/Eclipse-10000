@@ -43,8 +43,9 @@ module tb;
 
     logic DC_awck, DC_miss;
     logic [4:0] DC_ms;
-    logic RPLY_vld;
-    logic [4:0] RPLY_slot;
+    logic SCAGA1_rply;
+    logic [4:0] SCAGA1_slot;
+    logic [25:0] SCAGA0_line;
     logic DC_clr = 0;
     logic [31:0] DC_out [0:15];
     DC_PORT UC();
@@ -71,7 +72,7 @@ module tb;
         if (DC_dly[0]) $display("t=%4t DC miss=%b", $time, DC_miss);
         if (DC_dly[1]) $display("t=%4t DC out  w0=%h w15=%h", $time, DC_out[0], DC_out[15]);
         DC_dly = {DC_dly[0], COAL_vld & DC_awck};
-        if (RPLY_vld) $display("t=%4t RPLY    line=%0d slot=%0d", $time, dc.RPLY_line, RPLY_slot);
+        if (dc.RPLY_vld) $display("t=%4t RPLY    line=%0d slot=%0d", $time, dc.RPLY_line, dc.RPLY_slot);
         if (GA_vld) begin
             $write("t=%4t GA      last=%b lmsk=%b data-666:", $time, GA_last, GA_lmsk);
             for (int i = 0; i < 16; i++) begin

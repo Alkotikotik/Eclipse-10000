@@ -70,11 +70,12 @@ module COAL (
     input logic [31:0] ARNA_rdata [0:15],
 
     //from something maybe, hopefully
+    output logic [25:0] SCAGA0_line,
     input logic DC_awck,
     input logic DC_miss,
 
-    input logic RPLY_vld,
-    input logic [4:0]  RPLY_slot,
+    input logic SCAGA1_rply,
+    input logic [4:0]  SCAGA1_slot,
     input logic [4:0]  DC_ms, //miss slot
     input logic [31:0] DC_out [0:15],
 
@@ -422,7 +423,6 @@ module COAL (
     end : SCAGA0_RST
 
     //CRRY everything else
-    logic [25:0] SCAGA0_line;
     logic [15:0] SCAGA0_lmsk;
     logic [0:0]  SCAGA0_last;
     logic [15:0] SCAGA0_tag;
@@ -443,9 +443,12 @@ module COAL (
         end
     end : SCAGA0_CRRY
 
-    //=> SCAGA1 (Scatter and not Gather 1) <=//
+    //=> SCAGA1 (Scatter or Gather 1) <=//
     //Yup spilling it in two, as usual, bc it doesn't fit and it was 11K luts
     //dude thats outregious, hopefully it helps
+    //Can i complain a lil bit, vivado runs take so freaking long and take up
+    //so much run, obv i run them in parallel and stuff but still, it kills
+    //whole workflow man
     logic [31:0] SCAGA_in   [0:15];
     logic [31:0] SCAGA_mid  [0:15];
     logic [31:0] SCAGA_out  [0:15];
@@ -478,7 +481,7 @@ module COAL (
     end : SCAGA1
 
     logic  SCAGA1_take;
-    assign SCAGA1_take = ~COAL_vld | (COAL_awck & ~RPLY_vld);
+    assign SCAGA1_take = ~COAL_vld | (COAL_awck & ~SCAGA1_rply);
     always_ff @(posedge clk or negedge rst_n) begin : SCAGA1_RST
         if (!rst_n) begin
             COAL_vld <= 1'b0;
@@ -532,7 +535,7 @@ module COAL (
         if (!rst_n) begin
             DLY0_vld <= 1'b0;
         end else begin
-            DLY0_vld <= RPLY_vld | DC_awck | (ARNA_awck & COAL_op[2]);
+            DLY0_vld <= SCAGA1_rply | DC_awck | (ARNA_awck & COAL_op[2]);
         end
     end : DLY0_RST
 
@@ -543,12 +546,12 @@ module COAL (
     always_ff @(posedge clk) begin : DLY0_CRRY
         //RPLY_vld is one when replayed value gets into DC read again. And
         //when it does it, we move it back to here
-        DLY0_lmsk <= RPLY_vld ? RPLY[RPLY_slot][93:78] : COAL_lmsk;
-        DLY0_tag  <= RPLY_vld ? RPLY[RPLY_slot][13:0] : {COAL_last, COAL_PACK, COAL_rd, COAL_slot};
+        DLY0_lmsk <= SCAGA1_rply ? RPLY[SCAGA1_slot][93:78] : COAL_lmsk;
+        DLY0_tag  <= SCAGA1_rply ? RPLY[SCAGA1_slot][13:0] : {COAL_last, COAL_PACK, COAL_rd, COAL_slot};
         for (int i = 0; i < 16; i++) begin
-            DLY0_src[i] <= RPLY_vld ? RPLY[RPLY_slot][4*i + 14 +: 4] : COAL_op[0] ? COAL_addrlo[i] : 4'(i);
+            DLY0_src[i] <= SCAGA1_rply ? RPLY[SCAGA1_slot][4*i + 14 +: 4] : COAL_op[0] ? COAL_addrlo[i] : 4'(i);
         end
-        DLY0_isDC <= RPLY_vld | DC_awck;
+        DLY0_isDC <= SCAGA1_rply | DC_awck;
     end : DLY0_CRRY
 
     //=> DLY1 (Delay 1) / RPLY (Replay)<=//

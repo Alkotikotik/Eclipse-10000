@@ -7,6 +7,7 @@ module DC (
 
     //From COAL
     input  logic [25:0] cyc_line,
+    input  logic [25:0] SCAGA0_line,
     input  logic [0:0]  COAL_vld,
     input  logic [2:0]  COAL_op,
 
@@ -14,8 +15,8 @@ module DC (
     output logic DC_miss,
     output logic DC_awck,
     output logic [4:0] DC_ms,
-    output logic [0:0] RPLY_vld,
-    output logic [4:0] RPLY_slot,
+    output logic [0:0] SCAGA1_rply,
+    output logic [4:0] SCAGA1_slot,
 
     //So on a new kernel launch MM sends a signal to the DC to clear up its
     //tags so they don't overlap or anything. Actually it should be done on
@@ -25,32 +26,17 @@ module DC (
 
     DC_PORT.client UC
 );
-    //=> RD (Read Data) <=//
-    //Yup, shameless copy paste
-    logic  [31:0] RD_data [0:15];
-    logic  [0:0]  refill_we;
-    logic  [8:0]  refill_addr;
-    logic  [8:0]  raddr;
-    logic  [25:0] rd_line;
-    assign rd_line = RPLY_vld ? RPLY_line : cyc_line;
-    assign raddr   = {rd_line[7:0], hit1}; //this is just too good
-
-    genvar bram;
-    generate
-        for (bram = 0; bram < 16; bram++) begin : BRAM36
-            //if you are wondering why are those 64bit words, bc EMI sends refills in
-            //in 64bits, actually with IC it ain't a problem.
-            //Alright i ran some numbers, we ball 512bit beat(!s) now, hell yeah
-            (* ram_style = "block" *) logic [31:0] DC_data [0:511];
-            always_ff @(posedge clk) begin : IC_BRAM
-                if (refill_we) begin
-                    DC_data[refill_addr] <= UC.bigass_rsp[bram];
-                end
-                RD_data[bram] <= DC_data[raddr]; //lane i needs word i bc of scaga dw
-                DC_out [bram] <= RD_data[bram]; //dly ofc
-            end : IC_BRAM
-        end : BRAM36
-    endgenerate
+    //=>> SCAGA1 (Scatter and Gather 1)
+    //Okay so you might ask what the fuck.
+    //Basically when data moves from SCAGA0 to SCAGA1 we can already read the
+    //tags which was worst path prev. So yeah doing some dance for path again,
+    //but well what can you do. And yeah this doesn't add any latency, but
+    //this is DC only, its like complicated idk how to name it or where to put
+    //it so just let it be here.
+    logic  hold;
+    logic  [25:0] tag_line;
+    assign hold     = COAL_vld & &COAL_op & ~DC_awck;
+    assign tag_line = RPLY_vld ? RPLY_line : hold ? cyc_line : SCAGA0_line;
 
     //So in my CPU cache i did just a direct addressing, in this case it would
     //have been cyc_line[8:0], and its fine for a cpu bc data is rarely 32KB
@@ -60,7 +46,6 @@ module DC (
     //two strands, and thus two tags array, for each strand. Btw this is just
     //a rebranding of my IC's way, i just didn't explain it properly there
     //Tag vld is topbit which yeah bro just super cool
-    logic [12:0] RD_tag [0:1];
     logic [18:0] tag0_rd [0:3];
     logic [18:0] tag1_rd [0:3];
 
@@ -68,7 +53,8 @@ module DC (
     //however cleansing was taking 256cycles, which is a little bit too much.
     //And by splitting it into 4 separate banks I can clear up 4x2 strands in
     //one cycle instead of 1x2. Hence cleansing is now 64 cycles, which is
-    //a nice change imo
+    //a nice change. And what i like about 64 is that its the exact amount of
+    //cycles KURVINIT takes, so neither is a bottleneck
     genvar bank;
     generate
         for (bank = 0; bank < 4; bank++) begin : TAG_BANK
@@ -78,8 +64,8 @@ module DC (
                 tags0 = '{default: '0};
                 tags1 = '{default: '0};
             end
-            assign tag0_rd[bank] = tags0[rd_line[5:0]];
-            assign tag1_rd[bank] = tags1[rd_line[5:0]];
+            assign tag0_rd[bank] = tags0[tag_line[5:0]];
+            assign tag1_rd[bank] = tags1[tag_line[5:0]];
 
             //its better to keep them in a separate always_ffs
             always_ff @(posedge clk) begin : TAG_WD0
@@ -96,29 +82,75 @@ module DC (
         end : TAG_BANK
     endgenerate
 
+    logic [0:0] SCAGA1_ok;
+    always_ff @(posedge clk or negedge rst_n) begin : SCAGA1_RST
+        if (!rst_n) begin
+            SCAGA1_rply <= 1'b0;
+            SCAGA1_ok   <= 1'b0;
+        end else begin
+            SCAGA1_rply <= RPLY_vld;
+            SCAGA1_ok   <= ~RPLY_vld & ~clr_vld;
+        end
+    end : SCAGA1_RST
+
+    logic [25:0] SCAGA1_line;
+    logic [18:0] SCAGA1_tag0, SCAGA1_tag1;
+    always_ff @(posedge clk) begin : SCAGA1_CRRY
+        SCAGA1_line <= tag_line;
+        SCAGA1_tag0 <= tag0_rd[tag_line[7:6]];
+        SCAGA1_tag1 <= tag1_rd[tag_line[7:6]];
+        SCAGA1_slot <= RPLY_slot;
+    end : SCAGA1_CRRY
+
+    //=> RD (Read Data) <=//
+    //Yup, shameless copy paste
+    logic  [31:0] RD_data [0:15];
+    logic  [0:0]  refill_we;
+    logic  [8:0]  refill_addr;
+    logic  [8:0]  raddr;
+    assign raddr = {SCAGA1_line[7:0], hit1}; //this is just too good
+
+    genvar bram;
+    generate
+        for (bram = 0; bram < 16; bram++) begin : BRAM36
+            //if you are wondering why are those 64bit words, bc EMI sends refills in
+            //in 64bits, actually with IC it ain't a problem.
+            //Alright i ran some numbers, we ball 512bit beat(!s) now, hell yeah
+            (* ram_style = "block" *) logic [31:0] DC_data [0:511];
+            always_ff @(posedge clk) begin : IC_BRAM
+                if (data_we) begin
+                    DC_data[data_addr] <= UC.bigass_rsp[bram];
+                end
+                RD_data[bram] <= DC_data[raddr]; //lane i needs word i bc of scaga dw
+                DC_out [bram] <= RD_data[bram]; //dly ofc
+            end : IC_BRAM
+        end : BRAM36
+    endgenerate
+
+    logic [12:0] RD_tag [0:1];
     //The strand is which bram's hit is it, if neither, its a miss
     logic hit0, hit1;
     always_comb begin : TAGGER
-        hit0 = ({1'b1, rd_line[25:8]} == tag0_rd[rd_line[7:6]]);
-        hit1 = ({1'b1, rd_line[25:8]} == tag1_rd[rd_line[7:6]]);
+        hit0 = ({1'b1, SCAGA1_line[25:8]} == SCAGA1_tag0);
+        hit1 = ({1'b1, SCAGA1_line[25:8]} == SCAGA1_tag1);
     end : TAGGER
 
     logic tvld;
     always_ff @(posedge clk) begin
-        DC_miss <= ~(hit0 | hit1) & (DC_awck | RPLY_vld);
+        DC_miss <= ~(hit0 | hit1) & (DC_awck | SCAGA1_rply);
     end
 
     logic [25:0] RD_cyc_line;
     logic [0:0]  RD_rply;
     logic [4:0]  RD_slot;
     always_ff @(posedge clk) begin : RD_CRRY
-        RD_cyc_line <= rd_line;
-        RD_rply     <= RPLY_vld;
-        RD_slot     <= RPLY_slot;
+        RD_cyc_line <= SCAGA1_line;
+        RD_rply     <= SCAGA1_rply;
+        RD_slot     <= SCAGA1_slot;
     end : RD_CRRY
 
     //DC is all ones
-    assign DC_awck = COAL_vld & &COAL_op & ~wait_full & ~RPLY_vld & ~clr_vld;
+    assign DC_awck = COAL_vld & &COAL_op & ~wait_full & SCAGA1_ok & ~clr_vld;
 
     //For merging, top 5bits are req_id rest are cyc_line[25:6]
     //Addresssed by cyc_line[5:0], it yields about 9 in 19million wrong merges,
@@ -133,14 +165,14 @@ module DC (
     end
 
     logic  [24:0] mrg_rd;
-    assign mrg_rd = MRG_TBL[rd_line[5:0]];
+    assign mrg_rd = MRG_TBL[SCAGA1_line[5:0]];
 
     logic [4:0]  RD_mrg_slot;
     logic [0:0]  RD_merge, RD_fwd;
     always_ff @(posedge clk) begin : RD_MRG
         RD_mrg_slot <= mrg_rd[24:20];
-        RD_merge    <= (mrg_rd[19:0] == rd_line[25:6]) & wait_vld[mrg_rd[24:20]];
-        RD_fwd      <= (rd_line == RD_cyc_line) & DC_miss & (~merge | wait_vld[mrg_slot]);
+        RD_merge    <= (mrg_rd[19:0] == SCAGA1_line[25:6]) & wait_vld[mrg_rd[24:20]];
+        RD_fwd      <= (SCAGA1_line == RD_cyc_line) & DC_miss & (~merge | wait_vld[mrg_slot]);
     end : RD_MRG
 
     //=> RSP (Response) <=//
@@ -207,6 +239,7 @@ module DC (
     end : FREE_WR
 
     logic [0:0] RSP_vld;
+    logic [0:0] data_we, free_all;
     always_ff @(posedge clk or negedge rst_n) begin : RSPER
         if (!rst_n) begin
             free_h    <= 6'd32;
@@ -215,6 +248,8 @@ module DC (
             wait_full <= 1'b0;
             RSP_vld   <= 1'b0;
             refill_we <= 1'b0;
+            data_we   <= 1'b0;
+            free_all  <= 1'b0;
         end else begin
             UC.req <= 1'b0;
             if (reqq_take) begin
@@ -240,6 +275,8 @@ module DC (
             wait_full <= (free_cnt <= 6'd2);
             RSP_vld   <= UC.rsp_vld;
             refill_we <= RSP_vld;
+            data_we   <= refill_we;
+            free_all  <= (free_h == {~free_t[5], free_t[4:0]});
         end
     end : RSPER
 
@@ -272,9 +309,11 @@ module DC (
     end : FLIPPER
 
     logic [17:0] refill_tag;
+    logic [8:0]  data_addr;
     always_ff @(posedge clk) begin : FLIP_CRRY
         refill_addr <= {RSP_ln[7:0], flip[RSP_ln[7:0]]};
         refill_tag  <= RSP_ln[25:8];
+        data_addr   <= refill_addr;
     end : FLIP_CRRY
 
     //The cleansing takes up 256 cycles, which is a lot, but it writes both
@@ -285,7 +324,7 @@ module DC (
     logic  [0:0] clr_vld;
     logic  [5:0] clr_set;
     logic  [0:0] clr_we;
-    assign clr_we = clr_vld & (free_cnt == 6'd32);
+    assign clr_we = clr_vld & free_all;
 
     always_ff @(posedge clk or negedge rst_n) begin : CLEANSER
         if (!rst_n) begin
@@ -366,6 +405,7 @@ module DC (
     //Also im capping max allowed reqs at 32 using free_q. And 32 is not the
     //natural cap whatsoever, worst case is 16 lanes * 32 PACKs * 2 slots = 1024 reqs
     //Which im obviosely not building for because it will never happen. And im happy with 32
+    logic [0:0] RPLY_vld;
     always_ff @(posedge clk or negedge rst_n) begin : RPLY_RST
         if (!rst_n) begin
             RPLY_vld <= 1'b0;
@@ -375,6 +415,7 @@ module DC (
     end : RPLY_RST
 
     logic [25:0] RPLY_line;
+    logic [4:0]  RPLY_slot;
     always_ff @(posedge clk) begin : RPLY_CRRY
         RPLY_slot <= ARR_slot;
         RPLY_line <= arr_ln[25:0];
