@@ -71,6 +71,7 @@ module COAL (
 
     //from something maybe, hopefully
     output logic [25:0] SCAGA0_line,
+    output logic COAL_isDC,
     input logic DC_awck,
     input logic DC_miss,
 
@@ -192,8 +193,8 @@ module COAL (
                 Q_fQ              <= Q_fQ + 6'h1;
                 Q_done[Q_fQ[4:0]] <= 1'b0;
             end
-            if (CMP1_vld & CMP1_last & SCAGA0_take) begin
-                Q_done[CMP1_idx] <= 1'b1;
+            if (SCAGA0_vld & SCAGA0_last & SCAGA0_take) begin
+                Q_done[SCAGA0_idx] <= 1'b1;
             end
         end
     end : Q_PTR
@@ -428,20 +429,39 @@ module COAL (
     logic [15:0] SCAGA0_tag;
     logic [3:0]  SCAGA0_addrlo [0:15];
     logic [31:0] SCAGA0_data   [0:15];
+    logic [4:0]  SCAGA0_idx, st_idx;
     logic [15:0][31:0] st_data;
-    assign st_data = Q_Q_data[CMP1_idx];
+    assign st_idx  = SCAGA_wait ? SCAGA0_idx : CMP1_idx;
+    assign st_data = Q_Q_data[st_idx];
     always_ff @(posedge clk) begin : SCAGA0_CRRY
         if (SCAGA0_take) begin
             SCAGA0_line <= CMP1_line;
             SCAGA0_lmsk <= CMP1_lmsk;
             SCAGA0_last <= CMP1_last;
+            SCAGA0_idx  <= CMP1_idx;
             SCAGA0_tag  <= {CMP1_op, CMP1_PACK, CMP1_rd, CMP1_slot};
             for (int i = 0; i < 16; i++) begin
                 SCAGA0_addrlo[i] <= CMP1_addrlo[i];
-                SCAGA0_data  [i] <= st_data[i];
             end
         end
     end : SCAGA0_CRRY
+
+    //So even right when starting fusion i was thinking about stuff and i was
+    //just realizing what would i need to do to achieve 300MHz, one of those
+    //things were a separate stage just for signal to travel between flops.
+    //And so here we are, separate stage just for a signal to travel. Its not
+    //exactly that tho, what i do is i move mux with DC_data to be before
+    //SCAGA0_flops, that requires one more DLY stage, buut it would give
+    //signals almost a full cycle to travel which hey ill take it. Also
+    //additional latency doesn't matter whatsoever rn bc I am still on the
+    //track to fitting under REG+14 cycles hit mem access which is crucial.
+    always_ff @(posedge clk) begin : SCAGA0_IN
+        if (DLY1_vld | SCAGA_wait | SCAGA0_take) begin
+            for (int i = 0; i < 16; i++) begin
+                SCAGA0_data[i] <= DLY1_vld ? (DLY1_isDC ? DC_out[i] : ARNA_rdata[i]) : st_data[{i[1:0], i[3:2]}];
+            end
+        end
+    end : SCAGA0_IN
 
     //=> SCAGA1 (Scatter or Gather 1) <=//
     //Yup spilling it in two, as usual, bc it doesn't fit and it was 11K luts
@@ -449,19 +469,17 @@ module COAL (
     //Can i complain a lil bit, vivado runs take so freaking long and take up
     //so much run, obv i run them in parallel and stuff but still, it kills
     //whole workflow man
-    logic [31:0] SCAGA_in   [0:15];
     logic [31:0] SCAGA_mid  [0:15];
     logic [31:0] SCAGA_out  [0:15];
     logic [1:0]  SCAGA_src0 [0:15];
     logic [1:0]  SCAGA_src1 [0:15];
     always_comb begin : SCAGA
         for (int i = 0; i < 16; i++) begin
-            SCAGA_in  [i] = DLY1_vld ? (DLY1_isDC ? DC_out[i] : ARNA_rdata[i]) : SCAGA0_data[{i[1:0], i[3:2]}];
-            SCAGA_src0[i] = DLY1_vld ? DLY1_src0 [i] : SCAGA0_src0[i];
-            SCAGA_src1[i] = DLY1_vld ? DLY1_src1 [i] : SCAGA0_src1[i];
+            SCAGA_src0[i] = DLY2_vld ? DLY2_src0[i] : SCAGA0_src0[i];
+            SCAGA_src1[i] = DLY2_vld ? DLY2_src1[i] : SCAGA0_src1[i];
         end
         for (int i = 0; i < 16; i++) begin
-            SCAGA_mid[i] = SCAGA_in[{i[3:2], SCAGA_src0[i]}];
+            SCAGA_mid[i] = SCAGA0_data[{i[3:2], SCAGA_src0[i]}];
         end
         for (int i = 0; i < 16; i++) begin
             SCAGA_out[i] = SCAGA_mid[{SCAGA_src1[i], i[1:0]}];
@@ -469,7 +487,7 @@ module COAL (
     end : SCAGA
 
     logic  SCAGA_wait;
-    assign SCAGA_wait = DLY1_vld & ~SCAGA0_tag[15];
+    assign SCAGA_wait = SCAGA0_vld & DLY2_vld & ~SCAGA0_tag[15];
 
     always_ff @(posedge clk) begin : SCAGA1
         if (SCAGA1_take) begin
@@ -484,9 +502,11 @@ module COAL (
     assign SCAGA1_take = ~COAL_vld | (COAL_awck & ~SCAGA1_rply);
     always_ff @(posedge clk or negedge rst_n) begin : SCAGA1_RST
         if (!rst_n) begin
-            COAL_vld <= 1'b0;
+            COAL_vld  <= 1'b0;
+            COAL_isDC <= 1'b0;
         end else if (SCAGA1_take) begin
-            COAL_vld <= SCAGA0_vld & ~SCAGA_wait;
+            COAL_vld  <= SCAGA0_vld & ~SCAGA_wait;
+            COAL_isDC <= SCAGA0_vld & &SCAGA0_tag[15:13];
         end
     end : SCAGA1_RST
 
@@ -610,19 +630,42 @@ module COAL (
         end
     end
 
+    //=> DLY2 (Delay 2) <=//
+    logic [0:0] DLY2_vld;
+    always_ff @(posedge clk or negedge rst_n) begin : DLY2_RST
+        if (!rst_n) begin
+            DLY2_vld <= 1'b0;
+        end else begin
+            DLY2_vld <= DLY1_vld;
+        end
+    end : DLY2_RST
+
+    logic [15:0] DLY2_lmsk;
+    logic [13:0] DLY2_tag;
+    logic [1:0]  DLY2_src0 [0:15];
+    logic [1:0]  DLY2_src1 [0:15];
+    always_ff @(posedge clk) begin : DLY2_CRRY
+        DLY2_lmsk <= DLY1_lmsk;
+        DLY2_tag  <= DLY1_tag;
+        for (int i = 0; i < 16; i++) begin
+            DLY2_src0[i] <= DLY1_src0[i];
+            DLY2_src1[i] <= DLY1_src1[i];
+        end
+    end : DLY2_CRRY
+
     //=> GA (Gather) <=//
     //Tribute to my CPU
     always_ff @(posedge clk or negedge rst_n) begin : GA_RST
         if (!rst_n) begin
             GA_vld <= 1'b0;
         end else begin
-            GA_vld <= DLY1_vld;
+            GA_vld <= DLY2_vld;
         end
     end : GA_RST
 
     always_ff @(posedge clk) begin : GA_CRRY
-        GA_lmsk <= DLY1_lmsk;
-        {GA_last, GA_PACK, GA_rd, GA_slot} <= DLY1_tag;
+        GA_lmsk <= DLY2_lmsk;
+        {GA_last, GA_PACK, GA_rd, GA_slot} <= DLY2_tag;
         for (int i = 0; i < 16; i++) begin
             GA_data[i] <= SCAGA_out[i];
         end

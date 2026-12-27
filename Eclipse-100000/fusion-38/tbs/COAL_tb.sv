@@ -46,6 +46,7 @@ module tb;
     logic SCAGA1_rply;
     logic [4:0] SCAGA1_slot;
     logic [25:0] SCAGA0_line;
+    logic COAL_isDC;
     logic DC_clr = 0;
     logic [31:0] DC_out [0:15];
     DC_PORT UC();

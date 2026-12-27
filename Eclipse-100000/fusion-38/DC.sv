@@ -8,8 +8,7 @@ module DC (
     //From COAL
     input  logic [25:0] cyc_line,
     input  logic [25:0] SCAGA0_line,
-    input  logic [0:0]  COAL_vld,
-    input  logic [2:0]  COAL_op,
+    input  logic [0:0]  COAL_isDC,
 
     output logic [31:0] DC_out [0:15],
     output logic DC_miss,
@@ -35,7 +34,7 @@ module DC (
     //it so just let it be here.
     logic  hold;
     logic  [25:0] tag_line;
-    assign hold     = COAL_vld & &COAL_op & ~DC_awck;
+    assign hold     = COAL_isDC & ~DC_awck;
     assign tag_line = RPLY_vld ? RPLY_line : hold ? cyc_line : SCAGA0_line;
 
     //So in my CPU cache i did just a direct addressing, in this case it would
@@ -150,7 +149,7 @@ module DC (
     end : RD_CRRY
 
     //DC is all ones
-    assign DC_awck = COAL_vld & &COAL_op & ~wait_full & SCAGA1_ok & ~clr_vld;
+    assign DC_awck = COAL_isDC & ~wait_full & SCAGA1_ok & ~clr_vld;
 
     //For merging, top 5bits are req_id rest are cyc_line[25:6]
     //Addresssed by cyc_line[5:0], it yields about 9 in 19million wrong merges,
