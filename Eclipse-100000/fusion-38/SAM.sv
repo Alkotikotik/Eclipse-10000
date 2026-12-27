@@ -163,7 +163,6 @@ module SAM (
     //confusing, but i would consider it as a real "tradeoff" or something.
     logic rd_used, ra_used, rb_used, rc_used, rd_is_rc, rb_is_rd, rc_is_ra;
     always_comb begin : REG_MUX
-        //reset them every time, just in case
         rd_used    = 1'b0;
         ra_used    = 1'b0;
         rb_used    = 1'b0;
