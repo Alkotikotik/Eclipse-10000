@@ -120,17 +120,27 @@ Memory <<==
 [31:29] 011
 [28:23] rd / rs
 [22:17] ra     (base)
-[16:3]  imm14  (signed word offset)
+[16:4]  imm13  (signed word offset)
+[3]     x4 (loads) / push (stores)
 [2:0]   mem_op
 ==>>
 
-000 : LOAD  rd, [ra + imm14]
-001 : STORE rs, [ra + imm14]
-//reads 1156 bytes(1.12890625 KiB) starting at ra + imm14, loads first 1152 into ROM, then loads KURVCONF of next conseq bytes
-010 : KURVINIT  [ra + imm14]
-//reads 64bytes from ra + imm14 and writes them to uniform slots, first 32bytes to int side second 32bytes to efp side
-011 : UNIFINIT  [ra + imm14]
-010 - 111 : reserved
+000 : STORE rs, [ra + imm13]    //Arena stack
+001 : STORE rs, [ra + imm13]    //Arena heap
+010 : STORE rs, [ra + imm13]    //UC
+011 : STORE rs, [ra + imm13]    //PCIe
+100 : LOAD  rd, [ra + imm13]    //Arena stack
+101 : LOAD  rd, [ra + imm13]    //Arena heap
+110 : LOAD  rd, [ra + imm13]    //UC, skips DC
+111 : LOAD  rd, [ra + imm13]    //DC
+
+x4       : LOAD fills rd, rd+1, rd+2, rd+3 from 4 words in a row, address and rd are multiples of 4
+push     : STORE also writes ra = ra + imm13
+prefetch : LOAD from DC with rd = 63, only brings the line into DC
+
+Stack address = slot + 16 * lane_xor
+slot     : 0 - 15, every lane of every PACK has its own slots
+lane_xor : LOAD only, reads the slot of lane (GUCH_ID ^ lane_xor), 0 = own slot, otherwise slot is the same for all lanes
 
 GUCH <<==
 [31:29] 100
