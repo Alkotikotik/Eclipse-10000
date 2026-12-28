@@ -8,7 +8,7 @@ module tb;
     always #5 clk = ~clk;
 
     logic [31:0] ras [0:15];
-    logic [13:0] imm14;
+    logic [12:0] imm13;
     logic [15:0] mem_msk;
     logic [2:0]  mem_op = 3'b111;
     logic [31:0] mem_data [0:15];
@@ -132,7 +132,7 @@ module tb;
             for (int i = 0; i < 12; i++) begin
                 ras[i] = 67 * (i/4) + 1000;
             end
-            imm14 = 9234;
+            imm13 = 9234;
             mem_msk = 12'hABC;
 
             new_mem = 1;
@@ -144,7 +144,7 @@ module tb;
             for (int i = 0; i < 12; i++) begin
                 ras[i] = i * 56;
             end
-            imm14 = 472;
+            imm13 = 472;
             mem_msk = 12'hFFF;
 
             new_mem = 1;

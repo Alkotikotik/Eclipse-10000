@@ -35,7 +35,7 @@ module SAM (
 
     //COAL interface
     output logic [31:0] ras [0:15],
-    output logic [13:0] imm14,
+    output logic [12:0] imm13,
     output logic [15:0] mem_msk,
     output logic [2:0]  mem_op,
     output logic [31:0] mem_data [0:15],
@@ -54,7 +54,7 @@ module SAM (
     input  logic [0:0]  GA_last,
     input  logic [4:0]  GA_PACK,
     input  logic [5:0]  GA_rd,
-    input  logic [1:0]  GA_slot
+    input  logic [1:0]  GA_slot,
 
     //back to MM
     output logic lch_awck,
@@ -147,7 +147,7 @@ module SAM (
     logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
     logic [15:0] PACKs_trus    [0:31];
     logic [1:0]  PACKs_cnfq    [0:31];
-    logic [31:0] PACKs_isXMUT, PACKs_isATAN, PACKs_isCF;
+    logic [31:0] PACKs_isXMUT, PACKs_isATAN, PACKs_isCF, PACKs_isMEM;
     logic [31:0] PACKs_iws; //one bit per PACK to indicate whether it waits on memory or not, rn only for instr mem but ill prolly reuse it for dc too
 
     logic [31:0] needs_slot;
@@ -185,15 +185,16 @@ module SAM (
     //those signals below. Turns out it drastically improves the decoding,
     //from 91LUTs to 24LUTs of muxes, but it might be a little bit more
     //confusing, but i would consider it as a real "tradeoff" or something.
-    logic rd_used, ra_used, rb_used, rc_used, rd_is_rc, rb_is_rd, rc_is_ra;
+    logic rd_used, ra_used, rb_used, rc_used, rd_is_rc, rd_is_ra, rc_is_ra, rc_is_rd;
     always_comb begin : REG_MUX
         rd_used    = 1'b0;
         ra_used    = 1'b0;
         rb_used    = 1'b0;
         rc_used    = 1'b0;
         rd_is_rc   = 1'b0;
-        rb_is_rd   = 1'b0;
+        rd_is_ra   = 1'b0;
         rc_is_ra   = 1'b0;
+        rc_is_rd   = 1'b0;
         FMA_instr  = 1'b0;
         IFMA_instr = 1'b0;
         XMU_instr  = 1'b0;
@@ -217,12 +218,6 @@ module SAM (
                 rc_used   = IC_instr[4:1] == 4'b1111;
                 XMU_instr = 1'b1;
             end
-            3'b011: begin //RF
-                ra_used   = 1'b1;
-                rd_used   = IC_instr[2:0] == 3'b000;
-                rb_is_rd  = IC_instr[2:0] == 3'b001;
-                MEM_instr = 1'b1;
-            end
             3'b100: begin //GUCH
                 GUCH_instr = 1'b1;
                 unique case (IC_instr[4:2])
@@ -245,10 +240,13 @@ module SAM (
                 end
             end
             3'b011: begin //Memory
+                ra_used   = 1'b1;
+                MEM_instr = 1'b1;
                 if (IC_instr[2]) begin
-                    rd_used = 1'b1;
+                    rd_used  = 1'b1;
                 end else begin
-                    ra_used = 1'b1;
+                    rc_is_rd = 1'b1;
+                    rd_is_ra = IC_instr[3];
                 end
             end
             3'b110: begin //LI
@@ -262,10 +260,10 @@ module SAM (
     //6'd63 means discard. And yeah thats pretty clean if you ask me
     //6'd61 is 1/255 least useful imo, and its to indicate that cmp_tru should
     //be written. In rarest cases it can clash, but shouldn't happen too often
-    assign instr_rd = rd_is_rc ? IC_instr[10:5]  : rd_used ? IC_instr[28:23] : cmp_op ? 6'd61 : 6'd63;
+    assign instr_rd = rd_is_rc ? IC_instr[10:5]  : rd_is_ra ? IC_instr[22:17] : rd_used ? IC_instr[28:23] : cmp_op ? 6'd61 : 6'd63;
     assign instr_ra = ra_used  ? IC_instr[22:17] : cnt_tru ? 6'd61 : 6'd63;//? IC_instr[22:17] : 6'd63;
-    assign instr_rb = rb_is_rd ? IC_instr[28:23] : rb_used ? IC_instr[16:11] : 6'd63;
-    assign instr_rc = rc_is_ra ? IC_instr[22:17] : rc_used ? IC_instr[10:5]  : 6'd63;
+    assign instr_rb = rb_used  ? IC_instr[16:11] : 6'd63;
+    assign instr_rc = rc_is_ra ? IC_instr[22:17] : rc_is_rd ? IC_instr[28:23] : rc_used ? IC_instr[10:5] : 6'd63;
 
     logic [5:0]  PACK_lch;
     logic [31:0] LCH_hot, LCH_free;
@@ -339,9 +337,10 @@ module SAM (
         (FILL_rb[5:4] == FILL_rc[5:4]) & ~&FILL_rb[5:4]
     };
     logic [1:0] FILL_conf;
-    logic [0:0] FILL_isXMUT;
+    logic [0:0] FILL_isXMUT, FILL_isMEM;
     assign FILL_conf   = {&coll, |coll & ~&coll};
     assign FILL_isXMUT = (FILL_instr[31:29] == 3'b010) & (~FILL_instr[4] | (FILL_instr[3] & ~FILL_instr[1]));
+    assign FILL_isMEM  = FILL_instr[31:29] == 3'b011;
 
     //No more round robin now its a proper fetcher that finds next
     //HUNGRY PACK and uses it. 32 1bit compares in parallel, shouldn't be tooo bad
@@ -444,6 +443,7 @@ module SAM (
             PACKs_isXMUT[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (~FILL_instr[4] | (FILL_instr[3] & ~FILL_instr[1]));
             PACKs_isATAN[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (FILL_instr[4:1] == 4'b0101);
             PACKs_isCF  [FILL_pack] <= FILL_instr[31:29] == 3'b101;
+            PACKs_isMEM [FILL_pack] <= FILL_isMEM;
             if (FILL_instr[31:26] == 6'b101001) begin
                 PACKs_ret[{FILL_pack, FILL_instr[25:23]}] <= FILL_PC;
             end
@@ -777,7 +777,7 @@ module SAM (
     logic [0:0]  INIT_isGUCH_IDa, INIT_isGUCH_IDb, INIT_isGUCH_IDc;
     logic [0:0]  INIT_islna, INIT_islnb, INIT_islnc;
     logic [31:0] INIT_ln;
-    logic [0:0]  INIT_isIMMb;
+    logic [31:0] INIT_imm;
     logic [0:0]  INIT_efp, INIT_fire, INIT_slot;
     logic [4:0]  INIT_pack;
     logic [5:0]  INIT_rd;
@@ -802,7 +802,6 @@ module SAM (
         INIT_islna  <= (ISS_a == 6'd62) & ~ISS_efp;
         INIT_islnb  <= (ISS_b == 6'd62) & ~ISS_efp;
         INIT_islnc  <= (ISS_c == 6'd62) & ~ISS_efp;
-        INIT_isIMMb     <= (ISS_instr[31:29] == 3'b100) & (ISS_instr[4:2] == 3'b100) & (ISS_instr[10:8] == 3'b110);
 
         INIT_efp   <= ISS_efp;
         INIT_fire  <= isINIT_valid & ~|ISS_hold; //can PACK fire, or is stall of some kind
@@ -817,6 +816,18 @@ module SAM (
         INIT_rd    <= ISS_rd;
         INIT_slot  <= ISS_slot;
     end : BIG_INIT
+
+    //3 imms rn
+    logic  ISS_isICMPI;
+    assign ISS_isICMPI = (ISS_instr[4:2] == 3'b100) & (ISS_instr[10:8] == 3'b110);
+    always_ff @(posedge clk) begin : IMM_PICK
+        unique case (ISS_instr[31:29])
+            3'b011:  INIT_imm <= {{19{ISS_instr[16]}}, ISS_instr[16:4]};
+            3'b100:  INIT_imm <= {32{ISS_isICMPI}} & {{18{ISS_instr[28]}}, ISS_instr[28:23], ISS_instr[16:11], ISS_instr[1:0]};
+            3'b110:  INIT_imm <= ISS_instr[0] ? {{16{ISS_instr[16]}}, ISS_instr[16:1]} : {ISS_instr[16:1], 16'h0};
+            default: INIT_imm <= 32'h0;
+        endcase
+    end : IMM_PICK
 
     logic  [0:0] ISS_cnt_inst, cnt_pend;
     assign ISS_cnt_inst = isINIT_valid & ~|ISS_hold & (ISS_instr[31:28] == 4'b1011);
@@ -957,7 +968,7 @@ module SAM (
     logic [31:0] const_a, const_b, const_c;
     always_ff @(posedge clk) begin
         const_a <= UNIF[{INIT_efp, INIT_a[3:0]}] | (INIT_islna ? INIT_ln : 32'h0);
-        const_b <= UNIF[{INIT_efp, INIT_b[3:0]}] | (INIT_islnb ? INIT_ln : 32'h0) | (INIT_isIMMb ? {{18{INIT_instr[28]}}, INIT_instr[28:23], INIT_instr[16:11], INIT_instr[1:0]} : 32'h0);
+        const_b <= UNIF[{INIT_efp, INIT_b[3:0]}] | (INIT_islnb ? INIT_ln : 32'h0) | INIT_imm;
         const_c <= UNIF[{INIT_efp, INIT_c[3:0]}] | (INIT_islnc ? INIT_ln : 32'h0);
     end
 
@@ -1041,6 +1052,21 @@ module SAM (
         REG_slot  <= CONST_slot;
     end : READ
 
+    logic  REG_isMEM, REG_isPUSH;
+    assign REG_isMEM  = REG_instr[31:29] == 3'b011;
+    assign REG_isPUSH = REG_isMEM & REG_instr[3] & ~REG_instr[2];
+
+    always_comb begin : TO_COAL
+        new_mem  = REG_fire & REG_isMEM;
+        ras      = a;
+        mem_data = c;
+        imm13    = REG_instr[16:4];
+        mem_op   = REG_instr[2:0];
+        mem_msk  = REG_msk;
+        mem_PACK = REG_pack;
+        mem_rd   = REG_rd;
+        mem_slot = {1'b0, REG_slot};
+    end : TO_COAL
 
     //its gonna be a long ride
     logic [8:0] dec_cexp;
@@ -1292,8 +1318,8 @@ module SAM (
         for (int k = 0; k < 32; k++) begin
             rdy_fill[k]   = FILL_vld & (FILL_pack == 5'(k));
 
-            blkout_nxt[k] = rdy_fill[k] ? ~FILL_isXMUT      & WB_blkout[5'(FILL_conf)]
-                                        : ~PACKs_isXMUT[k]  & WB_blkout[5'(PACKs_cnfq[k])];
+            blkout_nxt[k] = rdy_fill[k] ? (~FILL_isXMUT     & WB_blkout[5'(FILL_conf)])     | (FILL_isMEM     & Q_Q_full)
+                                        : (~PACKs_isXMUT[k] & WB_blkout[5'(PACKs_cnfq[k])]) | (PACKs_isMEM[k] & Q_Q_full);
 
             for (int j = 0; j < 2; j++) begin
                 rdy_used[k][j] = ~((wb_done[k]         & (wb_dslot   == 1'(j)))
@@ -1416,7 +1442,7 @@ module SAM (
     logic [29:0] wb_tags [0:13];
     logic [31:0] XMUM_CRRY [0:15][0:15]; //just noticed that it spells x mum lmao
     logic [0:0]  REG_isGUCH, REG_isXMUM;
-    assign REG_isGUCH = (REG_instr[31:29] == 3'b000) | (REG_instr[31:29] == 3'b001) | (REG_instr[31:29] == 3'b100);
+    assign REG_isGUCH = (REG_instr[31:29] == 3'b000) | (REG_instr[31:29] == 3'b001) | (REG_instr[31:29] == 3'b100) | (REG_instr[31:29] == 3'b110) | REG_isPUSH;
     assign REG_isXMUM = (REG_instr[31:29] == 3'b010) & ~(~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]));
 
     logic [0:0]  wb_fire, wb_xmum;

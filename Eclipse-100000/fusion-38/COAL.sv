@@ -19,7 +19,7 @@ module COAL (
 
     //remember that store/loads are ra + imm14, imma add them here
     input logic [31:0] ras [0:15],
-    input logic [13:0] imm14,
+    input logic [12:0] imm13,
     input logic [15:0] mem_msk,
     //So first of all DC is read-only bc of coherence, if SAM writes something
     //to memory and other SAM accesses the same memory its gonna be bad, and
@@ -96,7 +96,7 @@ module COAL (
     always_ff @(posedge clk) begin : ADDR
         if (new_mem) begin
             for (int a = 0; a < 16; a++) begin
-                ADDR_addr[a] <= ras[a] + {{18{imm14[13]}}, imm14};
+                ADDR_addr[a] <= ras[a] + {{19{imm13[12]}}, imm13};
             end
         end
     end : ADDR
