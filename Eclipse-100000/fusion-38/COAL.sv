@@ -72,8 +72,8 @@ module COAL (
     //from something maybe, hopefully
     output logic [25:0] SCAGA0_line,
     output logic COAL_isDC,
-    input logic DC_awck,
-    input logic DC_miss,
+    input  logic DC_awck,
+    input  logic DC_miss,
 
     input logic SCAGA1_rply,
     input logic [4:0]  SCAGA1_slot,

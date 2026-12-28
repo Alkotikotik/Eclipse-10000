@@ -33,6 +33,30 @@ module SAM (
     input logic [31:0] ln, //launch number, nice pun
     input logic [15:0] lch_msk,
 
+    //COAL interface
+    output logic [31:0] ras [0:15],
+    output logic [13:0] imm14,
+    output logic [15:0] mem_msk,
+    output logic [2:0]  mem_op,
+    output logic [31:0] mem_data [0:15],
+
+    output logic [4:0]  mem_PACK,
+    output logic [5:0]  mem_rd,
+    output logic [1:0]  mem_slot,
+    output logic [0:0]  new_mem,
+
+    input  logic Q_Q_full,
+    input  logic bad_stack, bad_heap,
+
+    input  logic [0:0]  GA_vld,
+    input  logic [15:0] GA_lmsk,
+    input  logic [31:0] GA_data [0:15],
+    input  logic [0:0]  GA_last,
+    input  logic [4:0]  GA_PACK,
+    input  logic [5:0]  GA_rd,
+    input  logic [1:0]  GA_slot
+
+    //back to MM
     output logic lch_awck,
     output logic SAM_chillin
 );
@@ -210,7 +234,7 @@ module SAM (
                         ra_used  = ~ALU_rc;
                         rc_is_ra = ALU_rc;
                         rd_used  = ~ALU_cmp;
-                        rb_used = ALU_rb;
+                        rb_used  = ALU_rb;
                     end
                     default: ;
                 endcase
@@ -219,6 +243,17 @@ module SAM (
                 if (IC_instr[28]) begin
                     cnt_instr = 1'b1;
                 end
+            end
+            3'b011: begin //Memory
+                if (IC_instr[2]) begin
+                    rd_used = 1'b1;
+                end else begin
+                    ra_used = 1'b1;
+                end
+            end
+            3'b110: begin //LI
+                rd_used = 1'b1;
+                ra_used = 1'b1;
             end
             default: ;
         endcase

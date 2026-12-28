@@ -118,18 +118,18 @@ XMU-M (misc_op = [3:1] = XMU-M opcode):
 //I imagine those arrows strike from their sides
 Memory <<==
 [31:29] 011
-[28:23] rd / rs
+[28:23] rd / ra
 [22:17] ra     (base)
 [16:4]  imm13  (signed word offset)
 [3]     x4 (loads) / push (stores)
 [2:0]   mem_op
 ==>>
 
-000 : STORE rs, [ra + imm13]    //Arena stack
-001 : STORE rs, [ra + imm13]    //Arena heap
-010 : STORE rs, [ra + imm13]    //UC
-011 : STORE rs, [ra + imm13]    //PCIe
-100 : LOAD  rd, [ra + imm13]    //Arena stack
+000 : STORE ra, [ra + imm13]    //Arena stack
+001 : STORE ra, [ra + imm13]    //Arena heap
+010 : STORE ra, [ra + imm13]    //UC
+011 : STORE ra, [ra + imm13]    //PCIe
+100 : LOAD  ra, [ra + imm13]    //Arena stack
 101 : LOAD  rd, [ra + imm13]    //Arena heap
 110 : LOAD  rd, [ra + imm13]    //UC, skips DC
 111 : LOAD  rd, [ra + imm13]    //DC
