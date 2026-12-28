@@ -10,7 +10,7 @@ Every instruction is 32 bits. [31:29] is the instruction group, for encoding pri
 011 : Memory
 100 : GUCH (everything that isn't FMA or IFMA)
 101 : Control flow (branches / counters / calls)
-110 : reserved (PACK control)
+110 : LI (load immediate / add immediate)
 111 : reserved (uniforms / XMU-T KURV config / future units)
 
 //Registers
@@ -273,3 +273,16 @@ Branch <<==
 01 : CALL  slot, target    //8 return slots per PACK, slot = longest call path from the kernel
 10 : RET   slot
 11 : END                   //PACK -> FREE
+
+LI <<==
+[31:29] 110
+[28:23] rd
+[22:17] ra
+[16:1]  imm16
+[0]     lo
+==>>
+
+LI rd, ra, imm16
+
+lo = 1 : rd = sext, ra + imm16
+lo = 0 : rd = ra + {imm16, 16'h0}
