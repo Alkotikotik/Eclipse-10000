@@ -141,9 +141,9 @@ module SAM (
     PACK_sts     PACKs_sts     [0:31];    //states: free / needs fetch / instr buffered
     logic [22:0] PACKs_PCs     [0:31];
     logic [5:0]  cnt_rd [0:15]; //6bit cnt per lane, only if cnt is 0; lane is active
-    logic [1:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
-    logic [1:0][5:0] PACKs_rds [0:31];  //2 rds i've been talking about
-    logic [1:0]  PACKs_blk     [0:31]; //2 per pack, whether instr was loaded or blocked
+    logic [3:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
+    logic [3:0][5:0] rds_rd;            //2 rds i've been talking about
+    logic [3:0]  PACKs_blk     [0:31]; //2 per pack, whether instr was loaded or blocked
     logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
     logic [15:0] PACKs_trus    [0:31];
     logic [1:0]  PACKs_cnfq    [0:31];
@@ -309,27 +309,23 @@ module SAM (
     //confusion. And whilst this scheme adds confusion too, i believe it is better
     logic  [0:0]  FILL_vld;
     logic  [4:0]  FILL_pack;
-    logic  [1:0][5:0] FILL_rds;
+    logic  [3:0][5:0] FILL_rds;
     logic  [5:0]  FILL_rd, FILL_ra, FILL_rb, FILL_rc;
     logic  [22:0] FILL_PC;
     logic  [31:0] FILL_instr;
-    logic  [1:0]  blk_comb;
+    logic  [3:0]  blk_comb;
     logic  [0:0]  FILL_isEND;
     assign FILL_isEND = FILL_instr[31:26] == 6'b101011;
-    assign blk_comb[0] =(
-         FILL_isEND
-        |(FILL_rds[0] == FILL_rd)
-        |(FILL_rds[0] == FILL_ra)
-        |(FILL_rds[0] == FILL_rb)
-        |(FILL_rds[0] == FILL_rc)
-    );
-    assign blk_comb[1] =(
-         FILL_isEND
-        |(FILL_rds[1] == FILL_rd)
-        |(FILL_rds[1] == FILL_ra)
-        |(FILL_rds[1] == FILL_rb)
-        |(FILL_rds[1] == FILL_rc)
-    );
+    always_comb begin : BLK_CMP
+        for (int j = 0; j < 4; j++) begin
+            blk_comb[j] = FILL_isEND
+                        | (FILL_rds[j] == FILL_rd)
+                        | (FILL_rds[j] == FILL_ra)
+                        | (FILL_rds[j] == FILL_rb)
+                        | (FILL_rds[j] == FILL_rc);
+        end
+    end : BLK_CMP
+
     logic  [2:0] coll;
     assign coll = {
         (FILL_ra[5:4] == FILL_rb[5:4]) & ~&FILL_ra[5:4],
@@ -400,7 +396,7 @@ module SAM (
             fetch_vld <= PACK_nxt[5];
             FILL_vld  <= IC_hit; //delayed hit
             FILL_pack <= PACK_IC;
-            FILL_rds  <= PACKs_rds[PACK_IC];
+            FILL_rds  <= rds_rd;
             FILL_rd   <= instr_rd;
             FILL_ra   <= instr_ra;
             FILL_rb   <= instr_rb;
@@ -477,7 +473,8 @@ module SAM (
     logic  [19:0] WB_blkout;
     logic  [31:0] PACKs_blkout;
     logic  [31:0] PACKs_rdy, rdy_nxt, rdy_fill, blkout_nxt;
-    logic  [1:0]  rdy_used [0:31];
+    logic  [3:0]  rdy_used [0:31];
+    logic  [1:0]  free_slot [0:31];
     assign iss_win = PREISS_winner & {32{ISS_free}};
     assign issued  = PREISS_any & ISS_free;
 
@@ -520,7 +517,7 @@ module SAM (
 
     //So this is second stage of winner mux, it uses computed results from
     //PREISS and actually assings a winner.
-    logic free;
+    logic [1:0]  free;
     logic [5:0]  win_a, win_b, win_c, win_rd;
     logic [31:0] win_instr;
     logic [15:0] win_msk;
@@ -535,7 +532,7 @@ module SAM (
     end : WIN_ENCO
 
     always_comb begin : WIN_MUX
-        free      = 1'b0;
+        free      = 2'b00;
         win_a     = PACKs_waitra[win_idx];
         win_b     = PACKs_waitrb[win_idx];
         win_c     = PACKs_waitrc[win_idx];
@@ -546,7 +543,7 @@ module SAM (
         win_XMUT  = 1'b0;
         win_ATAN  = 1'b0;
         for (int k = 0; k < 32; k++) begin //operands for each winner
-            free      = free      | (PACKs_used[k][0] & PREISS_winner[k]);
+            free      = free      | (free_slot[k]    & {2{PREISS_winner[k]}});
             win_rd    = win_rd    | (PACKs_waitrd[k] & {6{PREISS_winner[k]}});
             win_XMUT  = win_XMUT  | (PACKs_isXMUT[k] & PREISS_winner[k]);
             win_ATAN  = win_ATAN  | (PACKs_isATAN[k] & PREISS_winner[k]);
@@ -570,20 +567,24 @@ module SAM (
         end
     end : XMUT_RSV
 
+    always_comb begin : SLOT_PICK
+        for (int k = 0; k < 32; k++) begin
+            free_slot[k] = ~PACKs_used[k][0] ? 2'd0 : ~PACKs_used[k][1] ? 2'd1 : ~PACKs_used[k][2] ? 2'd2 : 2'd3;
+        end
+    end : SLOT_PICK
+
     always_ff @(posedge clk) begin : ISSUER
         for (int k = 0; k < 32; k++) begin
             if (iss_win[k]) begin
                 if (needs_slot[k]) begin
-                    PACKs_used[k][PACKs_used[k][0]] <= needs_slot[k]; //nice comeback
-                    PACKs_rds [k][PACKs_used[k][0]] <= PACKs_waitrd[k];
+                    PACKs_used[k][free_slot[k]] <= needs_slot[k]; //nice comeback
                     //if issued its good
                 end
             end
-            if (wb_done[k]) begin //clear up after wb
-                PACKs_used[k][wb_dslot] <= 1'b0;
-            end
-            if (XMUT_done[k]) begin
-                PACKs_used[k][XMUT_dslot] <= 1'b0;
+            for (int j = 0; j < 4; j++) begin
+                if (wb_done[k][j] | XMUT_done[k][j]) begin //clear up after wb
+                    PACKs_used[k][j] <= 1'b0;
+                end
             end
         end
     end : ISSUER
@@ -647,7 +648,7 @@ module SAM (
     logic [4:0]  PACK_ISS; //shout out big Nil
     logic [5:0]  ISS_a, ISS_b, ISS_c;
     logic [0:0]  isINIT_valid; //back to peak naming
-    logic [0:0]  ISS_slot;
+    logic [1:0]  ISS_slot;
     logic [5:0]  ISS_rd;
     logic [31:0] ISS_instr;
     logic [15:0] ISS_msk;
@@ -665,6 +666,23 @@ module SAM (
             ISS_rd    <= win_rd;
         end
     end : ISS_CRRY
+
+    //So i had 2 dep slots previosely, but i decided to switch to 4 since im
+    //doing 4x loads. Tbh i decided to do it even before doing it.
+    //Anyways i realized that i can store it in beloved lutram which basically even
+    //improved my dep slot thing.
+    genvar dslot;
+    generate
+        for (dslot = 0; dslot < 4; dslot++) begin : RDS_SLOT
+            (* ram_style = "distributed" *) logic [5:0] PACKs_rds [0:31];
+            always_ff @(posedge clk) begin : RDS_WR
+                if ((ISS_slot == 2'(dslot)) & ~&ISS_rd) begin
+                    PACKs_rds[PACK_ISS] <= ISS_rd;
+                end
+            end : RDS_WR
+            assign rds_rd[dslot] = PACKs_rds[PACK_IC];
+        end : RDS_SLOT
+    endgenerate
 
     logic  ISS_efp;
     assign ISS_efp = (ISS_instr[31:29] == 3'b000)
@@ -778,7 +796,8 @@ module SAM (
     logic [0:0]  INIT_islna, INIT_islnb, INIT_islnc;
     logic [31:0] INIT_ln;
     logic [31:0] INIT_imm;
-    logic [0:0]  INIT_efp, INIT_fire, INIT_slot;
+    logic [0:0]  INIT_efp, INIT_fire;
+    logic [1:0]  INIT_slot;
     logic [4:0]  INIT_pack;
     logic [5:0]  INIT_rd;
     logic [31:0] INIT_instr;
@@ -975,7 +994,8 @@ module SAM (
     (* keep = "true" *) logic [0:0] CONST_vanq_a [0:15], CONST_vanq_b [0:15], CONST_vanq_c [0:15];
     (* keep = "true" *) logic [1:0] CONST_sel_a  [0:15], CONST_sel_b  [0:15], CONST_sel_c  [0:15];
     logic [0:0]  isGUCH_IDa, isGUCH_IDb, isGUCH_IDc;
-    logic [0:0]  CONST_fire, CONST_slot, CONST_abs_a;
+    logic [0:0]  CONST_fire, CONST_abs_a;
+    logic [1:0]  CONST_slot;
     logic [4:0]  CONST_pack;
     logic [5:0]  CONST_rd;
     logic [31:0] CONST_instr;
@@ -1008,7 +1028,8 @@ module SAM (
     //Register this shit, for every lane mind you
     //Also bigass decoder for every GUCH signal
     logic [31:0] a [0:15], b [0:15], c [0:15];
-    logic [0:0]  REG_fire, REG_slot;
+    logic [0:0]  REG_fire;
+    logic [1:0]  REG_slot;
     logic [4:0]  REG_pack;
     logic [5:0]  REG_rd;
     logic [31:0] REG_instr;
@@ -1065,7 +1086,7 @@ module SAM (
         mem_msk  = REG_msk;
         mem_PACK = REG_pack;
         mem_rd   = REG_rd;
-        mem_slot = {1'b0, REG_slot};
+        mem_slot = REG_slot;
     end : TO_COAL
 
     //its gonna be a long ride
@@ -1281,7 +1302,7 @@ module SAM (
     logic  [3:0]  DRN_cnt;
     logic  [3:0]  DRN_opcode;
     logic  [7:0]  DRN_sh_base;
-    logic  [27:0] DRN_tag;
+    logic  [28:0] DRN_tag;
     assign DRN_new = REG_fire & (REG_instr[31:29] == 3'b010) & (~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]));
     assign DRN_act = |DRN_cnt;
 
@@ -1321,11 +1342,7 @@ module SAM (
             blkout_nxt[k] = rdy_fill[k] ? (~FILL_isXMUT     & WB_blkout[5'(FILL_conf)])     | (FILL_isMEM     & Q_Q_full)
                                         : (~PACKs_isXMUT[k] & WB_blkout[5'(PACKs_cnfq[k])]) | (PACKs_isMEM[k] & Q_Q_full);
 
-            for (int j = 0; j < 2; j++) begin
-                rdy_used[k][j] = ~((wb_done[k]         & (wb_dslot   == 1'(j)))
-                                    |(XMUT_done [k]    & (XMUT_dslot == 1'(j))))
-                                    &(PACKs_used[k][j] | (iss_win[k] & needs_slot[k] & (PACKs_used[k][0] == 1'(j))));
-            end
+            rdy_used[k] = PACKs_used[k] & ~wb_done[k] & ~XMUT_done[k];
             rdy_nxt[k] = ~iss_win[k]
                             & (rdy_fill  [k] | (~LCH_hot[k] & (PACKs_sts[k] == WAITING)))
                             &~|((rdy_fill[k] ? blk_comb   : PACKs_blk[k])  & rdy_used[k])
@@ -1357,7 +1374,7 @@ module SAM (
     logic [31:0] XMUT_a [0:1];
     logic [3:0]  XMUT_opcode;
     logic [7:0]  XMUT_sh_base;
-    logic [27:0] XMUT_tag;
+    logic [28:0] XMUT_tag;
     logic [31:0] XMUT_dly [0:1][0:11];
     logic [11:0] ATAN_dly;
     always_ff @(posedge clk or negedge rst_n) begin : XMUT_CTRL
@@ -1389,8 +1406,8 @@ module SAM (
 
     logic [12:0] ATAN_last;
     logic [17:0] XMUT_fin;
-    logic [27:0] ATAN_tag [0:12];
-    logic [27:0] XMUT_tags [0:17];
+    logic [28:0] ATAN_tag [0:12];
+    logic [28:0] XMUT_tags [0:17];
     always_ff @(posedge clk or negedge rst_n) begin : XMUT_VLD
         if (!rst_n) begin
             ATAN_last <= 13'h0;
@@ -1422,7 +1439,8 @@ module SAM (
         DRN_res[15] <= XMUT_result[1];
     end : XMUT_OUT
 
-    logic  [0:0]  XMUT_fire, XMUT_slot;
+    logic  [0:0]  XMUT_fire;
+    logic  [1:0]  XMUT_slot;
     logic  [4:0]  XMUT_pack;
     logic  [5:0]  XMUT_rd;
     logic  [15:0] XMUT_msk;
@@ -1439,7 +1457,7 @@ module SAM (
     //do like it, im a huge fan of it. I don't say that i don't like CPUs tho,
     //in fact I absolutely love them, unsure yet which one i like more between
     //CPUs and GPUs.
-    logic [29:0] wb_tags [0:13];
+    logic [30:0] wb_tags [0:13];
     logic [31:0] XMUM_CRRY [0:15][0:15]; //just noticed that it spells x mum lmao
     logic [0:0]  REG_isGUCH, REG_isXMUM;
     assign REG_isGUCH = (REG_instr[31:29] == 3'b000) | (REG_instr[31:29] == 3'b001) | (REG_instr[31:29] == 3'b100) | (REG_instr[31:29] == 3'b110) | REG_isPUSH;
@@ -1449,11 +1467,10 @@ module SAM (
     logic [4:0]  wb_pack;
     logic [5:0]  wb_rd;
     logic [15:0] wb_msk;
-    assign {wb_fire, wb_xmum, wb_pack, wb_rd} = wb_tags[13][29:17];
+    assign {wb_fire, wb_xmum, wb_pack, wb_rd} = wb_tags[13][30:18];
     assign wb_msk = wb_tags[13][15:0];
 
-    logic [31:0] wb_done, XMUT_done;
-    logic [0:0]  wb_dslot, XMUT_dslot;
+    logic [3:0]  wb_done [0:31], XMUT_done [0:31];
 
     //Barrier between stages has been diffusing lately
     always_ff @(posedge clk) begin : WB_CRRY
@@ -1467,11 +1484,11 @@ module SAM (
         end
 
         for (int k = 0; k < 32; k++) begin
-            wb_done[k]   <= wb_tags[11][29] & ~&wb_tags[11][22:17] & (wb_tags[11][27:23] == 5'(k));
-            XMUT_done[k] <= XMUT_fin[15] & ~&XMUT_tags[15][22:17] & (XMUT_tags[15][27:23] == 5'(k));
+            for (int j = 0; j < 4; j++) begin
+                wb_done  [k][j] <= wb_tags[11][30] & ~&wb_tags[11][23:18]   & (wb_tags[11][28:24]   == 5'(k)) & (wb_tags[11][17:16]   == 2'(j));
+                XMUT_done[k][j] <= XMUT_fin[15]    & ~&XMUT_tags[15][23:18] & (XMUT_tags[15][28:24] == 5'(k)) & (XMUT_tags[15][17:16] == 2'(j));
+            end
         end
-        wb_dslot   <= wb_tags[11][16];
-        XMUT_dslot <= XMUT_tags[15][16];
 
         for (int i = 0; i < 3; i++) begin
             RF_we[i]    <= XMUT_fire ? (XMUT_rd[5:4] == 2'(i)) : wb_fire & (wb_rd[5:4] == 2'(i));
