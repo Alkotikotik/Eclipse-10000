@@ -1506,6 +1506,39 @@ module SAM (
         end
     end : WB_CRRY
 
+    //So data from SAM arrives at like REG+11 on a hit, on a miss god knows
+    //when it arrives. So what i do is a lutram fifo, as usual, where entries
+    //land on coal output, then can land whenever. If this fifo has entries it
+    //will look for empty write slots and for a hit there always will be one
+    //at REG+14, so it will just write there. For a miss tho it can easily
+    //pile up, so if fifo has more than 8 (out of 32) elements it issues
+    //a blackout cycle for every element it has. It also issueing new cycles
+    //on new arrival. And blackout is basically a fake instruction that will
+    //have a free REG+14 slot at the end. All bc write slots are usually taken
+    //by computational power btw.
+    //[27:22] PACK, [21:5] lane, [4:0] rd, GA slot at the bottom
+    //COAL Q, im going crazy with those qs
+    (* ram_style = "distributed" *) logic [27:0]  C_Q   [0:31];
+    (* ram_style = "distributed" *) logic [511:0] C_Q_D [0:31]; //data
+    logic [4:0] C_tQ, C_hQ;
+
+    assign C_Q_emp   = (C_tQ == C_hQ);
+    assign C_Q_alarm = (C_tQ - C_hQ) >= 5'h8; //vivado should optimize it to |[4:3]
+
+    always_ff @(posedge clk) begin : C_QER
+        if (!rst_n) begin
+            C_tQ <= 5'h0;
+            C_hQ <= 5'h0;
+        end else begin
+            if (GA_vld) begin
+                C_hQ <= C_hQ + 1'b1;
+                C_Q  [C_hQ] <= {GA_PACK, GA_lmsk, GA_rd, GA_slot};
+                for (int i = 0; i < 32; i++) begin
+                    C_Q_D[C_hQ] <= GA_data[i]; //is this fine write-port wise?
+                end
+            end
+        end
+    end : C_QER
 
     //=> SHTI (Showtime) <=//
     //Showtime babyy, what a name btw
