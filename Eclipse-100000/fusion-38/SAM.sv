@@ -1097,6 +1097,9 @@ module SAM (
         //01 : x3
         //10 : x2 hi
         //11 : x2 lo
+        //x3 is kinda useless tho, words has to be 4 words apart which yeah
+        //ain't really good, wait why am i talking like i can't fix it, well
+        //ofc i can but i don't think i should too much logic for almost nothing
         mem_size = {2{REG_multi}} & {~REG_instr[5], REG_instr[5] | ~REG_instr[4]};
     end : TO_COAL
 
