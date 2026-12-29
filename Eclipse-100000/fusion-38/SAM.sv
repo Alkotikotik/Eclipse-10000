@@ -52,9 +52,13 @@ module SAM (
     input  logic [15:0] GA_lmsk,
     input  logic [31:0] GA_data [0:15],
     input  logic [0:0]  GA_last,
+    input  logic [3:0]  GA_row,
     input  logic [4:0]  GA_PACK,
     input  logic [5:0]  GA_rd,
     input  logic [1:0]  GA_slot,
+
+    input  logic [4:0]  DLY2_PACK,
+    input  logic [1:0]  DLY2_slot,
 
     //back to MM
     output logic lch_awck,
@@ -142,8 +146,8 @@ module SAM (
     logic [22:0] PACKs_PCs     [0:31];
     logic [5:0]  cnt_rd [0:15]; //6bit cnt per lane, only if cnt is 0; lane is active
     logic [3:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
-    logic [3:0][5:0] rds_rd;            //2 rds i've been talking about
-    logic [3:0]  PACKs_blk     [0:31]; //2 per pack, whether instr was loaded or blocked
+    logic [3:0][5:0] rds_rd;            //4 rds i've been talking about, yes i switched to 4 rds i mean to 4 dep slots
+    logic [3:0]  PACKs_blk     [0:31]; //That gives better results on load heavy kernels and prett cheap, wait i think i told it already somewhere
     logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
     logic [15:0] PACKs_trus    [0:31];
     logic [1:0]  PACKs_cnfq    [0:31];
@@ -562,8 +566,8 @@ module SAM (
         end else begin
             XMUT_rsv  <= {1'b0, XMUT_rsv[19:1]} | ({20{XMUT_iss}} & 20'h0007F) | ({20{ATAN_iss}} & 20'hFFC00);
             XMUT_ph   <= ~XMUT_ph;
-            XMUT_open <= XMUT_ph & ~XMUT_iss & ~|XMUT_rsv[7:2];
-            ATAN_open <= XMUT_ph & ~XMUT_iss & ~|XMUT_rsv[7:2] & ~|XMUT_rsv[19:17];
+            XMUT_open <= XMUT_ph & ~XMUT_iss & ~|XMUT_rsv[7:2] & ~C_Q_alarm;
+            ATAN_open <= XMUT_ph & ~XMUT_iss & ~|XMUT_rsv[7:2] & ~|XMUT_rsv[19:17] & ~C_Q_alarm;
         end
     end : XMUT_RSV
 
@@ -1463,18 +1467,27 @@ module SAM (
     assign REG_isGUCH = (REG_instr[31:29] == 3'b000) | (REG_instr[31:29] == 3'b001) | (REG_instr[31:29] == 3'b100) | (REG_instr[31:29] == 3'b110) | REG_isPUSH;
     assign REG_isXMUM = (REG_instr[31:29] == 3'b010) & ~(~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]));
 
-    logic  [0:0]  wb_fire, wb_xmum;
+    logic  [0:0]  wb_fire;
     logic  [4:0]  wb_pack;
     logic  [5:0]  wb_rd;
     logic  [15:0] wb_msk;
-    assign {wb_fire, wb_xmum, wb_pack, wb_rd} = wb_tags[13][30:18];
-    assign wb_msk = wb_tags[13][15:0];
+    assign wb_fire = wb_tags[13][30];
+    assign wb_msk  = wb_tags[13][15:0];
+    assign {wb_pack, wb_rd} = wb_tags[13][28:18];
 
-    logic [3:0]  wb_done [0:31], XMUT_done [0:31];
+    logic  [3:0] wb_done [0:31], XMUT_done [0:31];
 
-    logic  [0:0]   wb_coal, wb_coal_dly;
+    logic  [0:0]   wb_coal;
+    logic  [1:0]   wb_sel;
     logic  [4:0]   wb_C_tQ;
     logic  [511:0] wb_coal_dat;
+
+    logic  [0:0]   done_vld;
+    logic  [4:0]   done_pack;
+    logic  [1:0]   done_slot;
+    assign done_vld  = wb_tags[11][30] ? ~&wb_tags[11][23:18] : (C_Q_pop & C_Q_hd[29]);
+    assign done_pack = wb_tags[11][30] ?   wb_tags[11][28:24] : C_Q_hd[28:24];
+    assign done_slot = wb_tags[11][30] ?   wb_tags[11][17:16] : C_Q_hd[17:16];
 
     //Barrier between stages has been diffusing lately
     always_ff @(posedge clk) begin : WB_CRRY
@@ -1483,8 +1496,9 @@ module SAM (
             wb_tags[i] <= wb_tags[i - 1];
         end
         //[12] is the free one so i steal it atm
-        wb_tags[12] <= C_Q_pop ? {1'b1, 1'b0, C_Q[C_tQ]} : wb_tags[11];
-        wb_coal_dly <= wb_coal;
+        wb_tags[12] <= C_Q_pop ? {1'b1, 1'b0, C_Q_hd[28:0]} : wb_tags[11];
+        wb_sel[1]   <= wb_coal | XMUT_fin[16];
+        wb_sel[0]   <= wb_coal | (wb_tags[12][29] & ~XMUT_fin[16]);
         wb_coal_dat <= C_Q_D[wb_C_tQ];
         XMUM_CRRY[0] <= XMUM_result;
         for (int i = 1; i < 12; i++) begin //SRLs too
@@ -1493,26 +1507,24 @@ module SAM (
 
         for (int k = 0; k < 32; k++) begin
             for (int j = 0; j < 4; j++) begin
-                wb_done  [k][j] <= wb_tags[11][30] & ~&wb_tags[11][23:18]   & (wb_tags[11][28:24]   == 5'(k)) & (wb_tags[11][17:16]   == 2'(j));
+                wb_done  [k][j] <= done_vld & (done_pack == 5'(k)) & (done_slot == 2'(j));
                 XMUT_done[k][j] <= XMUT_fin[15]    & ~&XMUT_tags[15][23:18] & (XMUT_tags[15][28:24] == 5'(k)) & (XMUT_tags[15][17:16] == 2'(j));
             end
         end
 
         for (int i = 0; i < 3; i++) begin
-            RF_we[i]    <= XMUT_fire ? (XMUT_rd[5:4] == 2'(i)) : wb_fire & (wb_rd[5:4] == 2'(i));
+            RF_we[i]    <= XMUT_fire ? (XMUT_rd[5:4] == 2'(i))   : wb_fire & (wb_rd[5:4] == 2'(i));
             RF_waddr[i] <= XMUT_fire ? {XMUT_pack, XMUT_rd[3:0]} : {wb_pack, wb_rd[3:0]};
         end
         RF_wmsk <= XMUT_fire ? XMUT_msk : wb_msk;
         for (int i = 0; i < 16; i++) begin
             for (int j = 0; j < 3; j++) begin
-                RF_wdata[i][j] <= XMUT_fire ? DRN_res[i] : wb_xmum ? XMUM_CRRY[11][i] : GUCH_result[i];
-            end
-        end
-        if (wb_coal_dly) begin
-            for (int i = 0; i < 16; i++) begin
-                for (int j = 0; j < 3; j++) begin
-                    RF_wdata[i][j] <= wb_coal_dat[32*i +: 32];
-                end
+                unique case (wb_sel)
+                    2'b00: RF_wdata[i][j] <= GUCH_result[i];
+                    2'b01: RF_wdata[i][j] <= XMUM_CRRY[11][i];
+                    2'b10: RF_wdata[i][j] <= DRN_res[i];
+                    2'b11: RF_wdata[i][j] <= wb_coal_dat[32*i +: 32];
+                endcase
             end
         end
         //again - 61th register indicated cmp op
@@ -1533,20 +1545,42 @@ module SAM (
     //by computational power btw.
     //[27:22] PACK, [21:5] lane, [4:0] rd, GA slot at the bottom
     //COAL Q, im going crazy with those qs
-    (* ram_style = "distributed" *) logic [28:0]  C_Q   [0:31];
+    (* ram_style = "distributed" *) logic [29:0]  C_Q   [0:31];
     (* ram_style = "distributed" *) logic [511:0] C_Q_D [0:31]; //data
     logic [4:0] C_tQ, C_hQ;
-    logic [0:0] C_Q_emp, C_Q_pop, C_Q_blk;
+    logic [0:0] C_Q_emp, C_Q_pop, C_Q_blk, C_Q_alarm;
     logic [0:0] hole_new, hole_lost;
     logic [9:0] C_Q_blk_lsr;
 
     logic signed [6:0] LD_owed;
 
+    (* ram_style = "distributed" *) logic [5:0] C_cnt [0:127];
+    initial begin
+        C_cnt = '{default: '0};
+    end
+    logic  [0:0]  C_Q_new, C_Q_done, cnt_same;
+    logic  [5:0]  cnt_now, cnt_row, C_cnt_aft;
+    logic  [29:0] C_Q_hd;
+    assign C_Q_new   = GA_vld & ~&GA_rd;
+    assign cnt_row   = {2'b00, GA_row};
+    assign C_cnt_aft = GA_last ? cnt_now - cnt_row : cnt_now + 6'h1;
+    assign cnt_same  = C_Q_new & ({DLY2_PACK, DLY2_slot} == {GA_PACK, GA_slot});
+    assign C_Q_done  = GA_last ? (cnt_now == cnt_row) : &cnt_now;
+    assign C_Q_hd    = C_Q[C_tQ];
+
+    always_ff @(posedge clk) begin : C_CNTER
+        cnt_now <= cnt_same ? C_cnt_aft : C_cnt[{DLY2_PACK, DLY2_slot}];
+        if (C_Q_new) begin
+            C_cnt[{GA_PACK, GA_slot}] <= C_cnt_aft;
+        end
+    end : C_CNTER
+
     assign C_Q_emp   = (C_tQ == C_hQ);
     assign C_Q_pop   = ~wb_tags[11][30] & ~XMUT_fin[15]   & ~C_Q_emp; //free slot check from wb_done
     assign hole_new  = ~wb_tags[0][30]  & ~XMUT_fin[4]    & ~C_Q_blk_lsr[9];
     assign hole_lost = ~wb_tags[11][30] & ~XMUT_fin[15]   & C_Q_emp;
-    assign C_Q_blk   = (LD_owed >= 7'sd8) & ~WB_blkout[3];
+    assign C_Q_alarm = LD_owed >= 7'sd7;
+    assign C_Q_blk   = C_Q_alarm & ~WB_blkout[3];
 
     always_ff @(posedge clk) begin : C_QER
         if (!rst_n) begin
@@ -1556,9 +1590,9 @@ module SAM (
             C_Q_blk_lsr <= 10'h0;
             LD_owed     <= -7'sd11;
         end else begin
-            if (GA_vld) begin
+            if (C_Q_new) begin
                 C_hQ <= C_hQ + 5'h1;
-                C_Q  [C_hQ] <= {GA_PACK, GA_rd, GA_slot, GA_lmsk};
+                C_Q  [C_hQ] <= {C_Q_done, GA_PACK, GA_rd, GA_slot, GA_lmsk};
                 for (int i = 0; i < 16; i++) begin
                     C_Q_D[C_hQ][32*i +: 32] <= GA_data[i];
                 end
@@ -1577,7 +1611,7 @@ module SAM (
             //used holes are considered, it saves like 1 cycle over 45 loads
             //and maybe even cheaper bc there is no subtractor.
             //It adds on a GA_vl and lost hole and subtracts on a C_Q_blk and on new hole.
-            LD_owed <= LD_owed + {6'h0, GA_vld} - {6'h0, C_Q_blk} - {6'h0, hole_new} + {6'h0, hole_lost};
+            LD_owed <= LD_owed + {6'h0, C_Q_new} - {6'h0, C_Q_blk} - {6'h0, hole_new} + {6'h0, hole_lost};
         end
     end : C_QER
 

@@ -85,9 +85,13 @@ module COAL (
     output logic [15:0] GA_lmsk,
     output logic [31:0] GA_data [0:15],
     output logic [0:0]  GA_last,
+    output logic [3:0]  GA_row,
     output logic [4:0]  GA_PACK,
     output logic [5:0]  GA_rd,
-    output logic [1:0]  GA_slot
+    output logic [1:0]  GA_slot,
+
+    output logic [4:0]  DLY2_PACK,
+    output logic [1:0]  DLY2_slot
 );
 
     //=> ADDR (Adder of Addresses) <=//
@@ -209,16 +213,19 @@ module COAL (
     logic [15:0] left; //right
     logic [15:0] pick, tag;
     logic [4:0]  idx;
+    logic [3:0]  row;
     always_comb begin : PICK_LANE
         idx  = CMP1_again ? CMP1_idx  : Q_tQ[4:0]; //if not finished yet, continue, if finished - fetch new instr
         left = CMP1_again ? CMP1_left : Q_Q_msk[Q_tQ[4:0]]; //and new mask
         pick = left & (~left + 16'h1); //lowest bit, as usual
         tag  = Q_Q_tag[idx];
+        row  = CMP1_again ? CMP1_row + 4'h1 : 4'h0;
     end : PICK_LANE
 
     logic [15:0][25:0] PICK_lines;
     logic [15:0] PICK_hot, PICK_left, PICK_tag;
     logic [4:0]  PICK_idx;
+    logic [3:0]  PICK_row;
     always_ff @(posedge clk) begin : PICK_CRRY
         if (CMP1_take) begin
             PICK_lines <= Q_Q[idx];
@@ -226,6 +233,7 @@ module COAL (
             PICK_left  <= left;
             PICK_tag   <= tag;
             PICK_idx   <= idx;
+            PICK_row   <= row;
         end
     end : PICK_CRRY
 
@@ -285,12 +293,14 @@ module COAL (
     logic [25:0] CMP0_line;
     logic [15:0] CMP0_left, CMP0_tag, CMP0_ok;
     logic [4:0]  CMP0_idx;
+    logic [3:0]  CMP0_row;
     always_ff @(posedge clk) begin : CMP0_CRRY
         if (CMP1_take) begin
             CMP0_line <= pick_line;
             CMP0_left <= PICK_left;
             CMP0_tag  <= PICK_tag;
             CMP0_idx  <= PICK_idx;
+            CMP0_row  <= PICK_row;
             CMP0_ok   <= lane_ok | {16{~|PICK_tag[14:13]}};
         end
     end : CMP0_CRRY
@@ -337,11 +347,13 @@ module COAL (
     logic [5:0]  CMP1_rd;
     logic [1:0]  CMP1_slot;
     logic [4:0]  CMP1_idx;
+    logic [3:0]  CMP1_row;
     logic [15:0][3:0] CMP1_addrlo, CMP1_word;
     always_ff @(posedge clk) begin : CMP1_CRRY
         if (CMP1_take) begin
             CMP1_line   <= CMP0_line;
             CMP1_idx    <= CMP0_idx;
+            CMP1_row    <= CMP0_row;
             CMP1_addrlo <= Q_Q_lo[CMP0_idx];
             {CMP1_op, CMP1_PACK, CMP1_rd, CMP1_slot} <= CMP0_tag;
             for (int i = 0; i < 16; i++) begin
@@ -427,6 +439,7 @@ module COAL (
     logic [15:0] SCAGA0_lmsk;
     logic [0:0]  SCAGA0_last;
     logic [15:0] SCAGA0_tag;
+    logic [3:0]  SCAGA0_row;
     logic [3:0]  SCAGA0_addrlo [0:15];
     logic [31:0] SCAGA0_data   [0:15];
     logic [4:0]  SCAGA0_idx, st_idx;
@@ -439,6 +452,7 @@ module COAL (
             SCAGA0_lmsk <= CMP1_lmsk;
             SCAGA0_last <= CMP1_last;
             SCAGA0_idx  <= CMP1_idx;
+            SCAGA0_row  <= CMP1_row;
             SCAGA0_tag  <= {CMP1_op, CMP1_PACK, CMP1_rd, CMP1_slot};
             for (int i = 0; i < 16; i++) begin
                 SCAGA0_addrlo[i] <= CMP1_addrlo[i];
@@ -532,11 +546,13 @@ module COAL (
         end
     end : GUARD
 
+    logic [3:0] COAL_row;
     always_ff @(posedge clk) begin : SCAGA1_CRRY
         if (SCAGA1_take) begin
             cyc_line  <= SCAGA0_line;
             COAL_lmsk <= SCAGA0_lmsk & ~bad_arna; //can't stress more how much i love hardware tricks
             COAL_last <= SCAGA0_last;
+            COAL_row  <= SCAGA0_row;
             {COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= SCAGA0_tag;
             for (int i = 0; i < 16; i++) begin
                 COAL_addrlo[i] <= SCAGA0_addrlo[i];
@@ -560,16 +576,16 @@ module COAL (
     end : DLY0_RST
 
     logic [15:0] DLY0_lmsk;
-    logic [13:0] DLY0_tag;
+    logic [17:0] DLY0_tag;
     logic [15:0][3:0] DLY0_src;
     logic [0:0]  DLY0_isDC;
     always_ff @(posedge clk) begin : DLY0_CRRY
         //RPLY_vld is one when replayed value gets into DC read again. And
         //when it does it, we move it back to here
-        DLY0_lmsk <= SCAGA1_rply ? RPLY[SCAGA1_slot][93:78] : COAL_lmsk;
-        DLY0_tag  <= SCAGA1_rply ? RPLY[SCAGA1_slot][13:0] : {COAL_last, COAL_PACK, COAL_rd, COAL_slot};
+        DLY0_lmsk <= SCAGA1_rply ? RPLY[SCAGA1_slot][97:82] : COAL_lmsk;
+        DLY0_tag  <= SCAGA1_rply ? RPLY[SCAGA1_slot][17:0] : {COAL_row, COAL_last, COAL_PACK, COAL_rd, COAL_slot};
         for (int i = 0; i < 16; i++) begin
-            DLY0_src[i] <= SCAGA1_rply ? RPLY[SCAGA1_slot][4*i + 14 +: 4] : COAL_op[0] ? COAL_addrlo[i] : 4'(i);
+            DLY0_src[i] <= SCAGA1_rply ? RPLY[SCAGA1_slot][4*i + 18 +: 4] : COAL_op[0] ? COAL_addrlo[i] : 4'(i);
         end
         DLY0_isDC <= SCAGA1_rply | DC_awck;
     end : DLY0_CRRY
@@ -607,7 +623,7 @@ module COAL (
     end : GA_PICK
 
     logic [15:0] DLY1_lmsk;
-    logic [13:0] DLY1_tag;
+    logic [17:0] DLY1_tag;
     logic [0:0]  DLY1_isDC;
     logic [1:0]  DLY1_src0 [0:15];
     logic [1:0]  DLY1_src1 [0:15];
@@ -621,7 +637,7 @@ module COAL (
         end
     end : DLY1_CRRY
 
-    (* ram_style = "distributed" *) logic [93:0] RPLY [0:31];
+    (* ram_style = "distributed" *) logic [97:0] RPLY [0:31];
     always_ff @(posedge clk) begin
         if (DC_miss) begin
             //DC_ms is either req_id or RD_slot on a double miss
@@ -641,7 +657,7 @@ module COAL (
     end : DLY2_RST
 
     logic [15:0] DLY2_lmsk;
-    logic [13:0] DLY2_tag;
+    logic [17:0] DLY2_tag;
     logic [1:0]  DLY2_src0 [0:15];
     logic [1:0]  DLY2_src1 [0:15];
     always_ff @(posedge clk) begin : DLY2_CRRY
@@ -652,6 +668,9 @@ module COAL (
             DLY2_src1[i] <= DLY1_src1[i];
         end
     end : DLY2_CRRY
+
+    assign DLY2_PACK = DLY2_tag[12:8];
+    assign DLY2_slot = DLY2_tag[1:0];
 
     //=> GA (Gather) <=//
     //Tribute to my CPU
@@ -665,7 +684,7 @@ module COAL (
 
     always_ff @(posedge clk) begin : GA_CRRY
         GA_lmsk <= DLY2_lmsk;
-        {GA_last, GA_PACK, GA_rd, GA_slot} <= DLY2_tag;
+        {GA_row, GA_last, GA_PACK, GA_rd, GA_slot} <= DLY2_tag;
         for (int i = 0; i < 16; i++) begin
             GA_data[i] <= SCAGA_out[i];
         end
