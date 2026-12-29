@@ -1472,6 +1472,10 @@ module SAM (
 
     logic [3:0]  wb_done [0:31], XMUT_done [0:31];
 
+    logic  [0:0]   wb_coal, wb_coal_dly;
+    logic  [4:0]   wb_C_tQ;
+    logic  [511:0] wb_coal_dat;
+
     //Barrier between stages has been diffusing lately
     always_ff @(posedge clk) begin : WB_CRRY
         wb_tags[0] <= {REG_fire & (REG_isGUCH | REG_isXMUM), REG_isXMUM, REG_pack, REG_rd, REG_slot, REG_msk};
@@ -1479,7 +1483,9 @@ module SAM (
             wb_tags[i] <= wb_tags[i - 1];
         end
         //[12] is the free one so i steal it atm
-        wb_tags[12] <=  wb_coal ? {1'b0, 1'b0, C_Q[wb_C_tQ]} : wb_tags[11];
+        wb_tags[12] <= C_Q_pop ? {1'b1, 1'b0, C_Q[C_tQ]} : wb_tags[11];
+        wb_coal_dly <= wb_coal;
+        wb_coal_dat <= C_Q_D[wb_C_tQ];
         XMUM_CRRY[0] <= XMUM_result;
         for (int i = 1; i < 12; i++) begin //SRLs too
             XMUM_CRRY[i] <= XMUM_CRRY[i - 1];
@@ -1502,8 +1508,12 @@ module SAM (
                 RF_wdata[i][j] <= XMUT_fire ? DRN_res[i] : wb_xmum ? XMUM_CRRY[11][i] : GUCH_result[i];
             end
         end
-        if (wb_coal) begin
-            RF_wdata <= C_Q_D[wb_C_tQ];
+        if (wb_coal_dly) begin
+            for (int i = 0; i < 16; i++) begin
+                for (int j = 0; j < 3; j++) begin
+                    RF_wdata[i][j] <= wb_coal_dat[32*i +: 32];
+                end
+            end
         end
         //again - 61th register indicated cmp op
         if (wb_fire & (wb_rd == 6'd61)) begin
@@ -1523,27 +1533,34 @@ module SAM (
     //by computational power btw.
     //[27:22] PACK, [21:5] lane, [4:0] rd, GA slot at the bottom
     //COAL Q, im going crazy with those qs
-    (* ram_style = "distributed" *) logic [27:0]  C_Q   [0:31];
+    (* ram_style = "distributed" *) logic [28:0]  C_Q   [0:31];
     (* ram_style = "distributed" *) logic [511:0] C_Q_D [0:31]; //data
     logic [4:0] C_tQ, C_hQ;
-    logic C_Q_pop
+    logic [0:0] C_Q_emp, C_Q_pop, C_Q_blk;
+    logic [0:0] hole_new, hole_lost;
+    logic [9:0] C_Q_blk_lsr;
+
+    logic signed [6:0] LD_owed;
 
     assign C_Q_emp   = (C_tQ == C_hQ);
-    assign C_Q_size  = (C_hQ -  C_tQ);
-    assign C_Q_pop   = ~wb_tags[11][30] & ~XMUT_fin[15] & ~C_Q_emp //free slot check from wb_done
-    assign C_Q_blk   = ((C_Q_size + blkout_issued >= 8) & ~WB_blkout[3]) && ;
+    assign C_Q_pop   = ~wb_tags[11][30] & ~XMUT_fin[15]   & ~C_Q_emp; //free slot check from wb_done
+    assign hole_new  = ~wb_tags[0][30]  & ~XMUT_fin[4]    & ~C_Q_blk_lsr[9];
+    assign hole_lost = ~wb_tags[11][30] & ~XMUT_fin[15]   & C_Q_emp;
+    assign C_Q_blk   = (LD_owed >= 7'sd8) & ~WB_blkout[3];
 
     always_ff @(posedge clk) begin : C_QER
         if (!rst_n) begin
             C_tQ    <= 5'h0;
             C_hQ    <= 5'h0;
-            cur_cnt <= 5'h0;
+            wb_coal <= 1'b0;
+            C_Q_blk_lsr <= 10'h0;
+            LD_owed     <= -7'sd11;
         end else begin
             if (GA_vld) begin
                 C_hQ <= C_hQ + 5'h1;
-                C_Q  [C_hQ] <= {GA_PACK, GA_lmsk, GA_rd, GA_slot};
-                for (int i = 0; i < 32; i++) begin
-                    C_Q_D[C_hQ] <= GA_data[i]; //is this fine write-port wise?
+                C_Q  [C_hQ] <= {GA_PACK, GA_rd, GA_slot, GA_lmsk};
+                for (int i = 0; i < 16; i++) begin
+                    C_Q_D[C_hQ][32*i +: 32] <= GA_data[i];
                 end
             end
             wb_coal <= 1'b0;
@@ -1552,7 +1569,15 @@ module SAM (
                 wb_coal <= 1'b1;
                 wb_C_tQ <= C_tQ;
             end
-            blkout_issued <= C_Q_emp ? 5'h0 : cur_cnt + C_Q_blk;
+            //10 cycle LSR subtracts one from issued bc it stopped being issued
+            C_Q_blk_lsr <= {C_Q_blk_lsr[8:0], C_Q_blk};
+            //So i had simple counter prev, however this one is eversoslightly
+            //better so i just did it.
+            //It is a counter too but it counts more stuff so every lost and
+            //used holes are considered, it saves like 1 cycle over 45 loads
+            //and maybe even cheaper bc there is no subtractor.
+            //It adds on a GA_vl and lost hole and subtracts on a C_Q_blk and on new hole.
+            LD_owed <= LD_owed + {6'h0, GA_vld} - {6'h0, C_Q_blk} - {6'h0, hole_new} + {6'h0, hole_lost};
         end
     end : C_QER
 
