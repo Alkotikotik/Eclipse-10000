@@ -107,7 +107,7 @@ module SAM (
                 (* ram_style = "block" *) logic [31:0] RF [0:511];
                 always_ff @(posedge clk) begin : W_R //world record
                     if (RF_we[bank] & RF_wmsk[lane]) begin
-                        RF[RF_waddr[bank]] <= RF_wdata[lane][bank];
+                        RF[RF_waddr[bank]]  <= RF_wdata[lane][bank];
                     end
                     PACK_regs [lane][bank]  <= RF[RF_raddr[bank]]; //thats for registered read btw
                     PACK_rdata[lane][bank]  <= PACK_regs[lane][bank];
@@ -1322,7 +1322,7 @@ module SAM (
         if (!rst_n) begin
             WB_blkout <= 20'h0;
         end else begin
-            WB_blkout <= {1'b0, WB_blkout[19:1]} | {DRN_new & (REG_instr[4:1] == 4'b0101), 12'h0, DRN_new & (REG_instr[4:1] != 4'b0101), 6'h0};
+            WB_blkout <= {1'b0, WB_blkout[19:1]} | {DRN_new & (REG_instr[4:1] == 4'b0101), 12'h0, DRN_new & (REG_instr[4:1] != 4'b0101), 3'h0, C_Q_blk, 2'h0};
         end
     end : BLKOUT
 
@@ -1457,16 +1457,16 @@ module SAM (
     //do like it, im a huge fan of it. I don't say that i don't like CPUs tho,
     //in fact I absolutely love them, unsure yet which one i like more between
     //CPUs and GPUs.
-    logic [30:0] wb_tags [0:13];
-    logic [31:0] XMUM_CRRY [0:15][0:15]; //just noticed that it spells x mum lmao
-    logic [0:0]  REG_isGUCH, REG_isXMUM;
+    logic  [30:0] wb_tags [0:13];
+    logic  [31:0] XMUM_CRRY [0:15][0:15]; //just noticed that it spells x mum lmao
+    logic  [0:0]  REG_isGUCH, REG_isXMUM;
     assign REG_isGUCH = (REG_instr[31:29] == 3'b000) | (REG_instr[31:29] == 3'b001) | (REG_instr[31:29] == 3'b100) | (REG_instr[31:29] == 3'b110) | REG_isPUSH;
     assign REG_isXMUM = (REG_instr[31:29] == 3'b010) & ~(~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]));
 
-    logic [0:0]  wb_fire, wb_xmum;
-    logic [4:0]  wb_pack;
-    logic [5:0]  wb_rd;
-    logic [15:0] wb_msk;
+    logic  [0:0]  wb_fire, wb_xmum;
+    logic  [4:0]  wb_pack;
+    logic  [5:0]  wb_rd;
+    logic  [15:0] wb_msk;
     assign {wb_fire, wb_xmum, wb_pack, wb_rd} = wb_tags[13][30:18];
     assign wb_msk = wb_tags[13][15:0];
 
@@ -1478,6 +1478,8 @@ module SAM (
         for (int i = 1; i < 14; i++) begin //tags in SRL for wb later
             wb_tags[i] <= wb_tags[i - 1];
         end
+        //[12] is the free one so i steal it atm
+        wb_tags[12] <=  wb_coal ? {1'b0, 1'b0, C_Q[wb_C_tQ]} : wb_tags[11];
         XMUM_CRRY[0] <= XMUM_result;
         for (int i = 1; i < 12; i++) begin //SRLs too
             XMUM_CRRY[i] <= XMUM_CRRY[i - 1];
@@ -1500,6 +1502,9 @@ module SAM (
                 RF_wdata[i][j] <= XMUT_fire ? DRN_res[i] : wb_xmum ? XMUM_CRRY[11][i] : GUCH_result[i];
             end
         end
+        if (wb_coal) begin
+            RF_wdata <= C_Q_D[wb_C_tQ];
+        end
         //again - 61th register indicated cmp op
         if (wb_fire & (wb_rd == 6'd61)) begin
             PACKs_trus[wb_pack] <= cmp_tru;
@@ -1521,22 +1526,33 @@ module SAM (
     (* ram_style = "distributed" *) logic [27:0]  C_Q   [0:31];
     (* ram_style = "distributed" *) logic [511:0] C_Q_D [0:31]; //data
     logic [4:0] C_tQ, C_hQ;
+    logic C_Q_pop
 
     assign C_Q_emp   = (C_tQ == C_hQ);
-    assign C_Q_alarm = (C_tQ - C_hQ) >= 5'h8; //vivado should optimize it to |[4:3]
+    assign C_Q_size  = (C_hQ -  C_tQ);
+    assign C_Q_pop   = ~wb_tags[11][30] & ~XMUT_fin[15] & ~C_Q_emp //free slot check from wb_done
+    assign C_Q_blk   = ((C_Q_size + blkout_issued >= 8) & ~WB_blkout[3]) && ;
 
     always_ff @(posedge clk) begin : C_QER
         if (!rst_n) begin
-            C_tQ <= 5'h0;
-            C_hQ <= 5'h0;
+            C_tQ    <= 5'h0;
+            C_hQ    <= 5'h0;
+            cur_cnt <= 5'h0;
         end else begin
             if (GA_vld) begin
-                C_hQ <= C_hQ + 1'b1;
+                C_hQ <= C_hQ + 5'h1;
                 C_Q  [C_hQ] <= {GA_PACK, GA_lmsk, GA_rd, GA_slot};
                 for (int i = 0; i < 32; i++) begin
                     C_Q_D[C_hQ] <= GA_data[i]; //is this fine write-port wise?
                 end
             end
+            wb_coal <= 1'b0;
+            if (C_Q_pop) begin
+                C_tQ    <= C_tQ + 5'h1;
+                wb_coal <= 1'b1;
+                wb_C_tQ <= C_tQ;
+            end
+            blkout_issued <= C_Q_emp ? 5'h0 : cur_cnt + C_Q_blk;
         end
     end : C_QER
 

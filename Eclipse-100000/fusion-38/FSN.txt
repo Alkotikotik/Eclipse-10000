@@ -1,4 +1,10 @@
 //Fusion-38 ISA
+You might be reading and thinking that this ISA is kinda boring compared to my cpu's ISA. However
+1) Its not, it is pretty cool, read again
+2) I haven't written a single gpu program in my life so i don't know which instructions might be useful, hence
+Ill first finish this, then write some kernels and figure out if i need any more instructions.
+3) Instructions don't matter as much in a GPU as they do in a CPU, because they mainly save latency, which gpu hides.
+Of course it increases the throughput and more memory efficient but ykwim its not as important in a gpu
 [31:n] opcode
 [n:k]  operands
 [k:0]  permutations / empty
@@ -110,7 +116,7 @@ XMU-T (trans_op = XMU-T opcode, only rd and ra are used):
 XMU-M (misc_op = [3:1] = XMU-M opcode):
 1000 : MIN    rd, ra, rb          //efp = float, otherwise rc[0] = signed
 1001 : MAX    rd, ra, rb          //efp = float, otherwise rc[0] = signed, SAM feeds ra/rb into XMU-M b/c
-1111 : CLAMP  rd, ra, rb, rc      //rb clamped between ra and rc, efp = float, otherwise signed
+1111 : CLAMP  rd, ra, rb, rc      //rb clamped between ra and rc, and don't tell me that clamp(x, 0, 1) is better than clamp(0, x 1), efp = float, otherwise signed
 1010 : POPCNT rd, ra
 1011 : BITREV rd, ra
 1101 : reserved
@@ -228,7 +234,7 @@ main_op 101 - 111 : reserved
 Every lane has a 6-bit counter per PACK, a lane is on when its counter is 0.
 CMP writes cmp_tru per lane, CNT reads it.
 CNT jumps to target when no lane is on after the update. Jumps inside a loop go to its NEXT.
-Every scope end subtracts what its scope added.
+Every scope end subtracts what its scope added. Its a rather flexible system and software can manipulate it alot
 
 CNT <<==
 [31:29] 101
