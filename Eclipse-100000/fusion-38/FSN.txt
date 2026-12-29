@@ -126,8 +126,9 @@ Memory <<==
 [31:29] 011
 [28:23] rd / ra
 [22:17] ra     (base)
-[16:4]  imm13  (signed word offset)
-[3]     x4 (loads) / push (stores)
+[16:4]  imm13  (signed word offset sometimes imm11)
+[5:4]   multi_op (usually not)
+[3]     multi (loads) / push (stores)
 [2:0]   mem_op
 ==>>
 
@@ -140,7 +141,14 @@ Memory <<==
 110 : LOAD  rd, [ra + imm13]    //UC, skips DC
 111 : LOAD  rd, [ra + imm13]    //DC
 
-x4       : LOAD fills rd, rd+1, rd+2, rd+3 from 4 words in a row, address and rd are multiples of 4
+multi    : LOAD fills successive rds with any combination of words from the following list based on multi_op
+00 : x4 loads rd, rd + 1, rd + 2, rd + 3 with 4 conseq words at ra + imm11 * 4
+01 : x3 loads rd, rd + 1, rd + 2 with 3 conseq words at ra + imm11 * 4
+10 : x2 loads rd, rd + 1 with 2 conseq hi words at ra + imm11 * 4 + 2 (bc its 4word addressible)
+11 : x2 loads rd, rd + 1 with 2 conseq lo words at ra + imm11 * 4
+
+2 low bits for multi doesn't really matter tho, so its fine to sac them
+Also there isn't really a point in increasing it to imm15 for multis, bc why? Main part is ra ayways imm is just compile time offset
 push     : STORE also writes ra = ra + imm13
 prefetch : LOAD from DC with rd = 63, only brings the line into DC
 

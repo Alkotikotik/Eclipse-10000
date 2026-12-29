@@ -43,6 +43,7 @@ module COAL (
     input logic [5:0]  mem_rd,
     input logic [1:0]  mem_slot, //thats for dep shenanigans, btw i might expand dep to 4 later
     input logic [0:0]  new_mem,
+    input logic [1:0]  mem_size
 
     //to SAM
     output logic Q_Q_full,

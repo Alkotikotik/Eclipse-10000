@@ -44,6 +44,7 @@ module SAM (
     output logic [5:0]  mem_rd,
     output logic [1:0]  mem_slot,
     output logic [0:0]  new_mem,
+    output logic [1:0]  mem_size,
 
     input  logic Q_Q_full,
     input  logic bad_stack, bad_heap,
@@ -1085,12 +1086,18 @@ module SAM (
         new_mem  = REG_fire & REG_isMEM;
         ras      = a;
         mem_data = c;
-        imm13    = REG_instr[16:4];
+        //some bs for multi and regular low 2bits for everything else
+        imm13    = {REG_instr[16:6], REG_multi ? {REG_instr[5] & ~REG_instr[4], 1'b0} : REG_instr[5:4]};
         mem_op   = REG_instr[2:0];
         mem_msk  = REG_msk;
         mem_PACK = REG_pack;
         mem_rd   = REG_rd;
         mem_slot = REG_slot;
+        //00 : x4
+        //01 : x3
+        //10 : x2 hi
+        //11 : x2 lo
+        mem_size = {2{REG_multi}} & {~REG_instr[5], REG_instr[5] | ~REG_instr[4]};
     end : TO_COAL
 
     //its gonna be a long ride
