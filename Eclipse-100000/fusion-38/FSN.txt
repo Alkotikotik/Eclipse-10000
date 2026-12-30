@@ -300,3 +300,25 @@ LI rd, ra, imm16
 
 lo = 1 : rd = sext, ra + imm16
 lo = 0 : rd = ra + {imm16, 16'h0}
+
+TER <<==
+[31:29] 111
+[28:23] rd
+[22:17] ra
+[16:11] rb
+[10:5]  rc
+[4]     1 = TER, 0 - something else
+[3:1]   cond
+[0]     efp
+
+TER rd, <COND> ra ? rb : rc //rd = cond(ra) : rb ? rc
+<CONDs>:
+000 : cmp_tru
+001 : poison //ra is poisoned (later)
+010 : neg
+011 : zero
+100 : neg or zero
+101 : |ra| <= 1.0
+110 : outside 0 to 1
+111 : odd
+Opposites can be achieved by simple swapping rb and rc
