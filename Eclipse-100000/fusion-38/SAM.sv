@@ -1352,7 +1352,7 @@ module SAM (
     end : PACK_BLKOUT
 
     //thats a precomp for rdy matrix
-        always_comb begin : RDY_COMB
+    always_comb begin : RDY_COMB
         for (int k = 0; k < 32; k++) begin
             rdy_fill[k]   = FILL_vld & (FILL_pack == 5'(k));
 
