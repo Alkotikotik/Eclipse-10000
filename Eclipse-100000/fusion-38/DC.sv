@@ -18,6 +18,7 @@ module DC (
     output logic [4:0] DC_ms,
     output logic [0:0] SCAGA1_rply,
     output logic [4:0] SCAGA1_slot,
+    output logic [4:0] RPLY_slot,
 
     //So on a new kernel launch MM sends a signal to the DC to clear up its
     //tags so they don't overlap or anything. Actually it should be done on
@@ -36,7 +37,7 @@ module DC (
     //it so just let it be here.
     logic  hold;
     logic  [25:0] tag_line;
-    assign hold     = COAL_isDC & (~DC_awck | beat_more);
+    assign hold     = COAL_isDC & ~DC_awck;
     assign tag_line = RPLY_vld ? RPLY_line : hold ? cyc_line : SCAGA0_line;
 
     //So in my CPU cache i did just a direct addressing, in this case it would
@@ -90,7 +91,7 @@ module DC (
             SCAGA1_ok   <= 1'b0;
         end else begin
             SCAGA1_rply <= beat_more ? SCAGA1_rply : RPLY_vld;
-            SCAGA1_ok   <= ~RPLY_vld & ~clr_vld;
+            SCAGA1_ok   <= ~RPLY_vld & ~clr_vld & ~DC_clr & (free_cnt > 6'd2);
         end
     end : SCAGA1_RST
 
@@ -157,7 +158,7 @@ module DC (
     end : RD_CRRY
 
     //DC is all ones
-    assign DC_awck = COAL_isDC & ~SCAGA1_rply & (|SCAGA1_beat | (~wait_full & SCAGA1_ok & ~clr_vld));
+    assign DC_awck = COAL_isDC & ~SCAGA1_rply & (|SCAGA1_beat | SCAGA1_ok);
 
     //For merging, top 5bits are req_id rest are cyc_line[25:6]
     //Addresssed by cyc_line[5:0], it yields about 9 in 19million wrong merges,
@@ -194,7 +195,6 @@ module DC (
     (* ram_style = "distributed" *) logic [30:0] wait_ln [0:31];
     (* ram_style = "distributed" *) logic [4:0]  MRG_TOP [0:31];
     logic  [31:0] wait_vld;
-    logic  [0:0]  wait_full;
 
     logic  [4:0] mrg_slot;
     logic  [0:0] merge;
@@ -252,7 +252,6 @@ module DC (
             free_h    <= 6'd32;
             free_t    <= 6'h0;
             wait_vld  <= 32'h0;
-            wait_full <= 1'b0;
             RSP_vld   <= 1'b0;
             refill_we <= 1'b0;
             data_we   <= 1'b0;
@@ -279,7 +278,6 @@ module DC (
                 wait_vld[UC.rsp_id] <= 1'b0;
                 //UC will be the first in priority chain here
             end
-            wait_full <= (free_cnt <= 6'd2);
             RSP_vld   <= UC.rsp_vld;
             refill_we <= RSP_vld;
             data_we   <= refill_we;
@@ -424,7 +422,6 @@ module DC (
     end : RPLY_RST
 
     logic [25:0] RPLY_line;
-    logic [4:0]  RPLY_slot;
     always_ff @(posedge clk) begin : RPLY_CRRY
         if (~beat_more) begin
             RPLY_slot <= ARR_slot;

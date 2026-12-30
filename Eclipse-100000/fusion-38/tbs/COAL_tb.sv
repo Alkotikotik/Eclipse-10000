@@ -47,6 +47,7 @@ module tb;
     logic [4:0] DC_ms;
     logic SCAGA1_rply;
     logic [4:0] SCAGA1_slot;
+    logic [4:0] RPLY_slot;
     logic [25:0] SCAGA0_line;
     logic COAL_isDC;
     logic [1:0] SCAGA1_beat;

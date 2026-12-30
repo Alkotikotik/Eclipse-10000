@@ -81,6 +81,7 @@ module COAL (
 
     input logic SCAGA1_rply,
     input logic [4:0]  SCAGA1_slot,
+    input logic [4:0]  RPLY_slot,
     input logic [4:0]  DC_ms, //miss slot
     input logic [31:0] DC_out [0:15],
 
@@ -217,6 +218,7 @@ module COAL (
     logic [15:0] left; //right
     logic [15:0] pick;
     logic [17:0] tag;
+    logic [5:0]  head_tag;
     logic [4:0]  idx;
     logic [5:0]  row;
     always_comb begin : PICK_LANE
@@ -224,6 +226,7 @@ module COAL (
         left = CMP1_again ? CMP1_left : Q_Q_msk[Q_tQ[4:0]]; //and new mask
         pick = left & (~left + 16'h1); //lowest bit, as usual
         tag  = Q_Q_tag[idx];
+        head_tag = {Q_Q_tag[Q_tQ[4:0]][15], Q_Q_tag[Q_tQ[4:0]][12:8]};
         //so for a 4x load row stays the same for 4 cycles and only addrlo
         //changes. Same for 3x and 2x lo and hi but for 3 and 2 cycles isntead
         row  = CMP1_again ? CMP1_row + {4'h0, CMP1_memsz} + 6'h1 : {4'h0, tag[17:16]};
@@ -255,7 +258,7 @@ module COAL (
     end : PICK_RST
 
     logic  PICK_clash;
-    assign PICK_clash = PICK_vld & |PICK_tag[14:13] & (PICK_tag[12:8] == tag[12:8]) & ~(PICK_tag[15] & tag[15]);
+    assign PICK_clash = PICK_vld & |PICK_tag[14:13] & (PICK_tag[12:8] == head_tag[4:0]) & ~(PICK_tag[15] & head_tag[5]);
 
     //=> CMP0 (Compare 0) <=//
     //Compare all addresses only to one leader address, and merges ones with
@@ -324,7 +327,7 @@ module COAL (
     end : CMP0_RST
 
     logic  CMP0_clash;
-    assign CMP0_clash = CMP0_vld & |CMP0_tag[14:13] & (CMP0_tag[12:8] == tag[12:8]) & ~(CMP0_tag[15] & tag[15]);
+    assign CMP0_clash = CMP0_vld & |CMP0_tag[14:13] & (CMP0_tag[12:8] == head_tag[4:0]) & ~(CMP0_tag[15] & head_tag[5]);
 
     //=> CMP1 (Compare 1) <=//
     //Finish the CMP, its just that easy
@@ -422,6 +425,15 @@ module COAL (
         end
     end : HITTER
 
+    logic [1:0]  hit_src0 [0:15];
+    logic [1:0]  hit_src1 [0:15];
+    always_comb begin : HIT_SRC
+        for (int i = 0; i < 16; i++) begin
+            hit_src0[i]                = mid_hit [i][0] ? 2'd0 : mid_hit [i][1] ? 2'd1 : mid_hit [i][2] ? 2'd2 : 2'd3;
+            hit_src1[{i[1:0], i[3:2]}] = word_hit[i][0] ? 2'd0 : word_hit[i][1] ? 2'd1 : word_hit[i][2] ? 2'd2 : 2'd3;
+        end
+    end : HIT_SRC
+
     logic [1:0]  SCAGA0_src0 [0:15];
     logic [1:0]  SCAGA0_src1 [0:15];
     logic [15:0] SCAGA0_we;
@@ -429,9 +441,13 @@ module COAL (
         if (SCAGA0_take) begin
             for (int i = 0; i < 16; i++) begin
                 SCAGA0_we  [i]                <= |word_hit[i] & ~CMP1_op[2];
-                SCAGA0_src0[i]                <= mid_hit [i][0] ? 2'd0 : mid_hit [i][1] ? 2'd1 : mid_hit [i][2] ? 2'd2 : 2'd3;
-                SCAGA0_src1[{i[1:0], i[3:2]}] <= word_hit[i][0] ? 2'd0 : word_hit[i][1] ? 2'd1 : word_hit[i][2] ? 2'd2 : 2'd3;
+                SCAGA0_src0[i]                <= hit_src0[i];
+                SCAGA0_src1[i]                <= hit_src1[i];
             end
+        end
+        for (int i = 0; i < 16; i++) begin
+            SCAGA_src0[i] <= DLY1_vld ? DLY1_src0[i] : SCAGA0_take ? hit_src0[i] : SCAGA0_src0[i];
+            SCAGA_src1[i] <= DLY1_vld ? DLY1_src1[i] : SCAGA0_take ? hit_src1[i] : SCAGA0_src1[i];
         end
     end : SCAGA0
 
@@ -499,10 +515,6 @@ module COAL (
     logic [1:0]  SCAGA_src1 [0:15];
     always_comb begin : SCAGA
         for (int i = 0; i < 16; i++) begin
-            SCAGA_src0[i] = DLY2_vld ? DLY2_src0[i] : SCAGA0_src0[i];
-            SCAGA_src1[i] = DLY2_vld ? DLY2_src1[i] : SCAGA0_src1[i];
-        end
-        for (int i = 0; i < 16; i++) begin
             SCAGA_mid[i] = SCAGA0_data[{i[3:2], SCAGA_src0[i]}];
         end
         for (int i = 0; i < 16; i++) begin
@@ -523,7 +535,7 @@ module COAL (
     end : SCAGA1
 
     logic  SCAGA1_take;
-    assign SCAGA1_take = ~COAL_vld | (COAL_awck & ~SCAGA1_rply & ~beat_more);
+    assign SCAGA1_take = ~COAL_vld | (COAL_awck & ~SCAGA1_rply & (COAL_end | (DC_miss & |SCAGA1_beat)));
     always_ff @(posedge clk or negedge rst_n) begin : SCAGA1_RST
         if (!rst_n) begin
             COAL_vld  <= 1'b0;
@@ -556,13 +568,24 @@ module COAL (
         end
     end : GUARD
 
+    logic [1:0] SCAGA1_memsz, beat_nxt;
+    logic [0:0] RPLY_end, COAL_end;
+    assign beat_nxt = SCAGA1_beat + 2'h1;
+    always_ff @(posedge clk) begin : SIZE_FF
+        if (~beat_more) begin
+            SCAGA1_memsz <= RPLY[RPLY_slot][21:20];
+        end
+        RPLY_end <= beat_more ? beat_nxt == SCAGA1_memsz : ~|RPLY[RPLY_slot][21:20];
+        COAL_end <= beat_more ? beat_nxt == COAL_memsz   : SCAGA1_take ? ~|SCAGA0_tag[17:16] : ~|COAL_memsz;
+    end : SIZE_FF
+
     //scaga beat counts up if there are more incoming beast, otherwise resets
     //to zero, so that COAL knows when to hold onto same row
-    logic [1:0] row_size;
+    logic beat_end;
     logic beat_last; //don't feel like [0:0]
     always_comb begin : X4
-        row_size  = SCAGA1_rply ? RPLY[SCAGA1_slot][21:20] : COAL_memsz;
-        beat_last = (SCAGA1_beat == row_size) | (DC_miss & |SCAGA1_beat);
+        beat_end  = SCAGA1_rply ? RPLY_end : COAL_end;
+        beat_last = beat_end | (DC_miss & |SCAGA1_beat);
         beat_more = (SCAGA1_rply | COAL_awck) & ~beat_last;
     end : X4
 
@@ -616,7 +639,7 @@ module COAL (
             DLY0_src[i] <= SCAGA1_rply ? RPLY[SCAGA1_slot][4*i + 22 +: 4] | {2'h0, SCAGA1_beat} : COAL_op[0] ? COAL_addrlo[i] | {2'h0, SCAGA1_beat} : 4'(i);
         end
         DLY0_isDC <= SCAGA1_rply | DC_awck;
-        DLY0_end  <= SCAGA1_beat == row_size;
+        DLY0_end  <= beat_end;
     end : DLY0_CRRY
 
     //=> DLY1 (Delay 1) / RPLY (Replay)<=//
@@ -687,15 +710,9 @@ module COAL (
 
     logic [15:0] DLY2_lmsk;
     logic [19:0] DLY2_tag;
-    logic [1:0]  DLY2_src0 [0:15];
-    logic [1:0]  DLY2_src1 [0:15];
     always_ff @(posedge clk) begin : DLY2_CRRY
         DLY2_lmsk <= DLY1_lmsk;
         DLY2_tag  <= DLY1_tag;
-        for (int i = 0; i < 16; i++) begin
-            DLY2_src0[i] <= DLY1_src0[i];
-            DLY2_src1[i] <= DLY1_src1[i];
-        end
     end : DLY2_CRRY
 
     assign DLY2_PACK = DLY2_tag[12:8];
