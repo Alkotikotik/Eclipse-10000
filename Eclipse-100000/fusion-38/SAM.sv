@@ -53,7 +53,7 @@ module SAM (
     input  logic [15:0] GA_lmsk,
     input  logic [31:0] GA_data [0:15],
     input  logic [0:0]  GA_last,
-    input  logic [3:0]  GA_row,
+    input  logic [5:0]  GA_row,
     input  logic [4:0]  GA_PACK,
     input  logic [5:0]  GA_rd,
     input  logic [1:0]  GA_slot,
@@ -147,7 +147,7 @@ module SAM (
     logic [22:0] PACKs_PCs     [0:31];
     logic [5:0]  cnt_rd [0:15]; //6bit cnt per lane, only if cnt is 0; lane is active
     logic [3:0]  PACKs_used    [0:31];   //Whether rd register is valid or nah
-    logic [3:0][5:0] rds_rd;            //4 rds i've been talking about, yes i switched to 4 rds i mean to 4 dep slots
+    logic [3:0][6:0] rds_rd;            //4 rds i've been talking about, yes i switched to 4 rds i mean to 4 dep slots
     logic [3:0]  PACKs_blk     [0:31]; //That gives better results on load heavy kernels and prett cheap, wait i think i told it already somewhere
     logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
     logic [15:0] PACKs_trus    [0:31];
@@ -314,7 +314,8 @@ module SAM (
     //confusion. And whilst this scheme adds confusion too, i believe it is better
     logic  [0:0]  FILL_vld;
     logic  [4:0]  FILL_pack;
-    logic  [3:0][5:0] FILL_rds;
+    logic  [3:0][6:0] FILL_rds;
+    logic  [0:0]  FILL_multi;
     logic  [5:0]  FILL_rd, FILL_ra, FILL_rb, FILL_rc;
     logic  [22:0] FILL_PC;
     logic  [31:0] FILL_instr;
@@ -324,10 +325,10 @@ module SAM (
     always_comb begin : BLK_CMP
         for (int j = 0; j < 4; j++) begin
             blk_comb[j] = FILL_isEND
-                        | (FILL_rds[j] == FILL_rd)
-                        | (FILL_rds[j] == FILL_ra)
-                        | (FILL_rds[j] == FILL_rb)
-                        | (FILL_rds[j] == FILL_rc);
+                        | ((FILL_rds[j][5:2] == FILL_rd[5:2]) & (FILL_rds[j][6] | (FILL_rds[j][1:0] == FILL_rd[1:0]) | FILL_multi))
+                        | ((FILL_rds[j][5:2] == FILL_ra[5:2]) & (FILL_rds[j][6] | (FILL_rds[j][1:0] == FILL_ra[1:0])))
+                        | ((FILL_rds[j][5:2] == FILL_rb[5:2]) & (FILL_rds[j][6] | (FILL_rds[j][1:0] == FILL_rb[1:0])))
+                        | ((FILL_rds[j][5:2] == FILL_rc[5:2]) & (FILL_rds[j][6] | (FILL_rds[j][1:0] == FILL_rc[1:0])));
         end
     end : BLK_CMP
 
@@ -408,6 +409,7 @@ module SAM (
             FILL_rc   <= instr_rc;
             FILL_PC   <= PACKs_PCs[PACK_IC] + 23'h1; //inc by 32 bits, 4byte addressible
             FILL_instr <= IC_instr;
+            FILL_multi <= MEM_instr & &IC_instr[3:2];
             if (PACK_nxt[5]) begin
                 //thats for IC
                 PC <= PACKs_PCs[PACK_nxt[4:0]];
@@ -679,10 +681,10 @@ module SAM (
     genvar dslot;
     generate
         for (dslot = 0; dslot < 4; dslot++) begin : RDS_SLOT
-            (* ram_style = "distributed" *) logic [5:0] PACKs_rds [0:31];
+            (* ram_style = "distributed" *) logic [6:0] PACKs_rds [0:31];
             always_ff @(posedge clk) begin : RDS_WR
                 if ((ISS_slot == 2'(dslot)) & ~&ISS_rd) begin
-                    PACKs_rds[PACK_ISS] <= ISS_rd;
+                    PACKs_rds[PACK_ISS] <= {(ISS_instr[31:29] == 3'b011) & &ISS_instr[3:2], ISS_rd};
                 end
             end : RDS_WR
             assign rds_rd[dslot] = PACKs_rds[PACK_IC];
@@ -1078,9 +1080,10 @@ module SAM (
         REG_slot  <= CONST_slot;
     end : READ
 
-    logic  REG_isMEM, REG_isPUSH;
+    logic  REG_isMEM, REG_isPUSH, REG_multi;
     assign REG_isMEM  = REG_instr[31:29] == 3'b011;
     assign REG_isPUSH = REG_isMEM & REG_instr[3] & ~REG_instr[2];
+    assign REG_multi  = REG_isMEM & REG_instr[3] &  REG_instr[2];
 
     always_comb begin : TO_COAL
         new_mem  = REG_fire & REG_isMEM;
@@ -1569,13 +1572,12 @@ module SAM (
         C_cnt = '{default: '0};
     end
     logic  [0:0]  C_Q_new, C_Q_done, cnt_same;
-    logic  [5:0]  cnt_now, cnt_row, C_cnt_aft;
+    logic  [5:0]  cnt_now, C_cnt_aft;
     logic  [29:0] C_Q_hd;
     assign C_Q_new   = GA_vld & ~&GA_rd;
-    assign cnt_row   = {2'b00, GA_row};
-    assign C_cnt_aft = GA_last ? cnt_now - cnt_row : cnt_now + 6'h1;
+    assign C_cnt_aft = GA_last ? cnt_now - GA_row : cnt_now + 6'h1;
     assign cnt_same  = C_Q_new & ({DLY2_PACK, DLY2_slot} == {GA_PACK, GA_slot});
-    assign C_Q_done  = GA_last ? (cnt_now == cnt_row) : &cnt_now;
+    assign C_Q_done  = GA_last ? (cnt_now == GA_row) : &cnt_now;
     assign C_Q_hd    = C_Q[C_tQ];
 
     always_ff @(posedge clk) begin : C_CNTER

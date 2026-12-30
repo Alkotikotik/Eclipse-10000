@@ -9,6 +9,8 @@ module DC (
     input  logic [25:0] cyc_line,
     input  logic [25:0] SCAGA0_line,
     input  logic [0:0]  COAL_isDC,
+    input  logic [1:0]  SCAGA1_beat,
+    input  logic beat_more,
 
     output logic [31:0] DC_out [0:15],
     output logic DC_miss,
@@ -34,7 +36,7 @@ module DC (
     //it so just let it be here.
     logic  hold;
     logic  [25:0] tag_line;
-    assign hold     = COAL_isDC & ~DC_awck;
+    assign hold     = COAL_isDC & (~DC_awck | beat_more);
     assign tag_line = RPLY_vld ? RPLY_line : hold ? cyc_line : SCAGA0_line;
 
     //So in my CPU cache i did just a direct addressing, in this case it would
@@ -87,7 +89,7 @@ module DC (
             SCAGA1_rply <= 1'b0;
             SCAGA1_ok   <= 1'b0;
         end else begin
-            SCAGA1_rply <= RPLY_vld;
+            SCAGA1_rply <= beat_more ? SCAGA1_rply : RPLY_vld;
             SCAGA1_ok   <= ~RPLY_vld & ~clr_vld;
         end
     end : SCAGA1_RST
@@ -98,7 +100,9 @@ module DC (
         SCAGA1_line <= tag_line;
         SCAGA1_tag0 <= tag0_rd[tag_line[7:6]];
         SCAGA1_tag1 <= tag1_rd[tag_line[7:6]];
-        SCAGA1_slot <= RPLY_slot;
+        if (~beat_more) begin
+            SCAGA1_slot <= RPLY_slot;
+        end
     end : SCAGA1_CRRY
 
     //=> RD (Read Data) <=//
@@ -120,7 +124,9 @@ module DC (
                 if (data_we) begin
                     DC_data[data_addr] <= UC.bigass_rsp[bram];
                 end
-                RD_data[bram] <= DC_data[raddr]; //lane i needs word i bc of scaga dw
+                if (~|SCAGA1_beat) begin
+                    RD_data[bram] <= DC_data[raddr]; //lane i needs word i bc of scaga dw
+                end
                 DC_out [bram] <= RD_data[bram]; //dly ofc
             end : IC_BRAM
         end : BRAM36
@@ -134,9 +140,11 @@ module DC (
         hit1 = ({1'b1, SCAGA1_line[25:8]} == SCAGA1_tag1);
     end : TAGGER
 
+    //misses can only happen on the first beat of x4 load, otherwise it would
+    //just send redunant misses on the next 3
     logic tvld;
     always_ff @(posedge clk) begin
-        DC_miss <= ~(hit0 | hit1) & (DC_awck | SCAGA1_rply);
+        DC_miss <= ~(hit0 | hit1) & (DC_awck | SCAGA1_rply) & ~|SCAGA1_beat;
     end
 
     logic [25:0] RD_cyc_line;
@@ -144,12 +152,12 @@ module DC (
     logic [4:0]  RD_slot;
     always_ff @(posedge clk) begin : RD_CRRY
         RD_cyc_line <= SCAGA1_line;
-        RD_rply     <= SCAGA1_rply;
+        RD_rply     <= SCAGA1_rply & ~|SCAGA1_beat;
         RD_slot     <= SCAGA1_slot;
     end : RD_CRRY
 
     //DC is all ones
-    assign DC_awck = COAL_isDC & ~wait_full & SCAGA1_ok & ~clr_vld;
+    assign DC_awck = COAL_isDC & ~SCAGA1_rply & (|SCAGA1_beat | (~wait_full & SCAGA1_ok & ~clr_vld));
 
     //For merging, top 5bits are req_id rest are cyc_line[25:6]
     //Addresssed by cyc_line[5:0], it yields about 9 in 19million wrong merges,
@@ -380,19 +388,21 @@ module DC (
     logic  arr_last, arr_take;
     assign arr_ln   = wait_ln[ARR_slot];
     assign arr_last = (ARR_slot == ARR_id);
-    assign arr_take = ~arr_emp & (~ARR_vld | arr_last);
+    assign arr_take = ~beat_more & ~arr_emp & (~ARR_vld | arr_last);
 
     always_ff @(posedge clk or negedge rst_n) begin : ARR_RST
         if (!rst_n) begin
             ARR_vld <= 1'b0;
         end else begin
-            ARR_vld <= arr_take | (ARR_vld & ~arr_last);
+            ARR_vld <= arr_take | (ARR_vld & (~arr_last | beat_more));
         end
     end : ARR_RST
 
     //It takes it from either merged table or wait_ln
     always_ff @(posedge clk) begin : ARR_WALK
-        ARR_slot <= arr_take ? MRG_TOP[arr_nxt] : arr_ln[30:26];
+        if (~beat_more) begin
+            ARR_slot <= arr_take ? MRG_TOP[arr_nxt] : arr_ln[30:26];
+        end
         if (arr_take) begin
             ARR_id <= arr_nxt;
         end
@@ -408,7 +418,7 @@ module DC (
     always_ff @(posedge clk or negedge rst_n) begin : RPLY_RST
         if (!rst_n) begin
             RPLY_vld <= 1'b0;
-        end else begin
+        end else if (~beat_more) begin
             RPLY_vld <= ARR_vld;
         end
     end : RPLY_RST
@@ -416,7 +426,9 @@ module DC (
     logic [25:0] RPLY_line;
     logic [4:0]  RPLY_slot;
     always_ff @(posedge clk) begin : RPLY_CRRY
-        RPLY_slot <= ARR_slot;
-        RPLY_line <= arr_ln[25:0];
+        if (~beat_more) begin
+            RPLY_slot <= ARR_slot;
+            RPLY_line <= arr_ln[25:0];
+        end
     end : RPLY_CRRY
 endmodule

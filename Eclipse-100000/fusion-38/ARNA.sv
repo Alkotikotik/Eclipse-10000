@@ -19,7 +19,8 @@ module ARNA (
     input logic [31:0] COAL_data   [0:15],
     input logic [3:0]  COAL_addrlo [0:15],
     input logic [1:0]  COAL_op,
-    input logic [4:0]  COAL_PACK
+    input logic [4:0]  COAL_PACK,
+    input logic [1:0]  SCAGA1_beat
 );
 
     //So i had two main ideas:
@@ -62,7 +63,7 @@ module ARNA (
             end else begin //thats stack
                 //for each respective lane its own part of the stack in
                 //the PACK
-                row[i] = {COAL_addrlo[i], COAL_PACK};
+                row[i] = {COAL_addrlo[i] | {2'b00, SCAGA1_beat & {2{~COAL_we[i]}}}, COAL_PACK};
             end
         end
     end

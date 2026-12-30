@@ -17,6 +17,7 @@ module tb;
     logic [5:0]  mem_rd;
     logic [1:0]  mem_slot;
     logic [0:0]  new_mem;
+    logic [1:0]  mem_size = 2'd0;
 
     logic [15:0] served;
     logic Q_Q_full;
@@ -35,6 +36,7 @@ module tb;
     logic [4:0]  COAL_PACK;
     logic [5:0]  COAL_rd;
     logic [1:0]  COAL_slot;
+    logic [1:0]  COAL_memsz;
     logic [15:0] COAL_we;
 
     logic [4:0]  ARNA_size = 5'd4;
@@ -47,6 +49,8 @@ module tb;
     logic [4:0] SCAGA1_slot;
     logic [25:0] SCAGA0_line;
     logic COAL_isDC;
+    logic [1:0] SCAGA1_beat;
+    logic beat_more;
     logic DC_clr = 0;
     logic [31:0] DC_out [0:15];
     DC_PORT UC();
@@ -55,9 +59,12 @@ module tb;
     logic [15:0] GA_lmsk;
     logic [31:0] GA_data [0:15];
     logic GA_last;
+    logic [5:0]  GA_row;
     logic [4:0]  GA_PACK;
     logic [5:0]  GA_rd;
     logic [1:0]  GA_slot;
+    logic [4:0]  DLY2_PACK;
+    logic [1:0]  DLY2_slot;
 
     COAL dut(.*);
     //nice connect
@@ -132,7 +139,7 @@ module tb;
             for (int i = 0; i < 12; i++) begin
                 ras[i] = 67 * (i/4) + 1000;
             end
-            imm13 = 9234;
+            imm13 = 228;
             mem_msk = 12'hABC;
 
             new_mem = 1;
