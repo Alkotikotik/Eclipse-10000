@@ -8,6 +8,8 @@ module XMU_M (
     input logic efp_op, signed_op,
     input logic [2:0] opcode,
     input logic [31:0] a, b, c,
+    input logic cmp_try,
+    input logic ter_cond,
 
     output logic [31:0] result
 );
@@ -67,6 +69,17 @@ module XMU_M (
         end
     end
 
+    //So TER is a one instruction ternary, its pretty simple and i think it
+    //suits XMU-M really well, so here it is.
+    logic ter_poison, ter_neg, ter_neg1to1, ter_in0to1, ter_odd;
+    always_ff @(posedge clk) begin : TER_CMP
+        ter_poison  <= |a[33:32]; //imma explain it a little later
+        ter_neg     <= a[31];
+        ter_neg1to1 <= ~a[30]; //anything bigger has a[30] as one
+        ter_in0to1 <= ~a[30] & ~a[31];
+        ter_odd     <= a[0]; //for ints only
+    end : TER_CMP
+
     //=> MID <=//
     //Finishes every minmax's calculations to be ready for a final mux its
     //more like finish stage but i like mid more
@@ -88,10 +101,31 @@ module XMU_M (
             3'b001:  sel = more ? 2'b01 : 2'b10; //max
             3'b010:  sel = 2'b11;
             3'b011:  sel = 2'b00;
+            3'b100:  sel = {~ter_tru, ter_tru}
             3'b111:  sel = more ? 2'b10 : (less ? 2'b00 : 2'b01); //clamp
             default: sel = 2'b00; //a on the wrong opcode but it shouldn't matter
         endcase
     end : MUX
+
+    logic  ter_tru
+    logic  ter_zr;
+    assign ter_zr = ~|{cnt_L1[2], cnt_L1[1], cnt_L1[0]}; //thats really cool that i can reuse that
+    always_comb begin : TER_EVAL
+        unique case (ter_cond)
+            3'b000: ter_tru = cmp_tru; //delayed like some other signals
+            3'b001: ter_tru = ter_poison;
+            3'b010: ter_tru = ter_neg;
+            3'b011: ter_tru = ter_zr;
+            3'b100: ter_tru = ter_neg | ter_zr; //a <= 0
+            3'b101: ter_tru = ter_neg1to1;
+            3'b110: ter_tru = ter_in0to1;
+            3'b111: ter_tru = ter_odd;
+        endcase
+    end : TER_EVAL
+
+    always_ff @(posedge clk) begin : TER_FF
+        MID_ter_tru <= ter_tru;
+    end : TER_FF
 
     logic [1:0]  MID_sel;
     logic [5:0]  MID_cnt;
