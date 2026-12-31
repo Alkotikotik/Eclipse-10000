@@ -32,6 +32,7 @@ Every internal register including ffs and all gpu caches store 2 poison bits at 
 01 - bad input (neg log or zero div)
 10 - overflow, it got saturated
 11 - segfault, currently for arna only
+They are set in compute units and are primaraly for debugging purposes like a NaN debugging but without everything being NaN
 
 float     |     int
 48 : 1.0        1
