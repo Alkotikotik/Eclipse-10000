@@ -7,9 +7,10 @@ module XMU_M (
 
     input logic efp_op, signed_op,
     input logic [2:0] opcode,
-    input logic [31:0] a, b, c,
-    input logic cmp_try,
-    input logic ter_cond,
+    input logic [33:0] a,
+    input logic [31:0] b, c,
+    input logic cmp_tru,
+    input logic [2:0] ter_cond,
 
     output logic [31:0] result
 );
@@ -17,7 +18,7 @@ module XMU_M (
     //min and max are computed in parallel, i clamp b between a and c bc
     //i think its neat. And yeah its split between 2 cycles for timing
     logic  lt_ba, gt_bc;
-    assign lt_ba = b < a;
+    assign lt_ba = b < a[31:0];
     assign gt_bc = b > c;
 
     logic  mix_ab, mix_bc, flip_b;
@@ -44,7 +45,7 @@ module XMU_M (
         {MINMAX_lt_ba, MINMAX_gt_bc} <= {lt_ba, gt_bc};
         {MINMAX_mix_ab, MINMAX_mix_bc, MINMAX_flip_b} <= {mix_ab, mix_bc, flip_b};
         MINMAX_op <= opcode;
-        MINMAX_a  <= rev_op ? bitrev : a;
+        MINMAX_a  <= rev_op ? bitrev : a[31:0];
         MINMAX_b  <= b;
         MINMAX_c  <= c;
     end : MINMAX
@@ -76,7 +77,7 @@ module XMU_M (
         ter_poison  <= |a[33:32]; //imma explain it a little later
         ter_neg     <= a[31];
         ter_neg1to1 <= ~a[30]; //anything bigger has a[30] as one
-        ter_in0to1 <= ~a[30] & ~a[31];
+        ter_in0to1  <= ~a[30] & ~a[31];
         ter_odd     <= a[0]; //for ints only
     end : TER_CMP
 
@@ -94,20 +95,7 @@ module XMU_M (
     assign less = MINMAX_mix_ab ?  MINMAX_b[31] : (MINMAX_lt_ba ^ MINMAX_flip_b);
     assign more = MINMAX_mix_bc ? ~MINMAX_b[31] : (MINMAX_gt_bc ^ MINMAX_flip_b);
 
-    logic [1:0] sel;
-    always_comb begin : MUX //its a mux
-        unique case (MINMAX_op)
-            3'b000:  sel = less ? 2'b01 : 2'b00; //min
-            3'b001:  sel = more ? 2'b01 : 2'b10; //max
-            3'b010:  sel = 2'b11;
-            3'b011:  sel = 2'b00;
-            3'b100:  sel = {~ter_tru, ter_tru}
-            3'b111:  sel = more ? 2'b10 : (less ? 2'b00 : 2'b01); //clamp
-            default: sel = 2'b00; //a on the wrong opcode but it shouldn't matter
-        endcase
-    end : MUX
-
-    logic  ter_tru
+    logic  ter_tru;
     logic  ter_zr;
     assign ter_zr = ~|{cnt_L1[2], cnt_L1[1], cnt_L1[0]}; //thats really cool that i can reuse that
     always_comb begin : TER_EVAL
@@ -123,9 +111,18 @@ module XMU_M (
         endcase
     end : TER_EVAL
 
-    always_ff @(posedge clk) begin : TER_FF
-        MID_ter_tru <= ter_tru;
-    end : TER_FF
+    logic [1:0] sel;
+    always_comb begin : MUX //its a mux
+        unique case (MINMAX_op)
+            3'b000:  sel = less ? 2'b01 : 2'b00; //min
+            3'b001:  sel = more ? 2'b01 : 2'b10; //max
+            3'b010:  sel = 2'b11;
+            3'b011:  sel = 2'b00;
+            3'b100:  sel = {~ter_tru, ter_tru};
+            3'b111:  sel = more ? 2'b10 : (less ? 2'b00 : 2'b01); //clamp
+            default: sel = 2'b00; //a on the wrong opcode but it shouldn't matter
+        endcase
+    end : MUX
 
     logic [1:0]  MID_sel;
     logic [5:0]  MID_cnt;

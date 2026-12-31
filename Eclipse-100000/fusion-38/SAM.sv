@@ -179,9 +179,10 @@ module SAM (
     assign ALU_cmp =  alu_op[5] & ~alu_op[3];
     assign ALU_rb  = (alu_op[5:3] == 3'b000) | (alu_op[5:2] == 4'b0010) | (alu_op[5:3] == 3'b100);
 
-    logic  cmp_op, cnt_tru;
+    logic  cmp_op, cnt_tru, ter_tru;
     assign cmp_op  = (IC_instr[31:29] == 3'b100) & ((IC_instr[4:2] == 3'b000) | ((IC_instr[4:2] == 3'b100) & ALU_cmp));
     assign cnt_tru = (IC_instr[31:28] == 4'b1011) & (IC_instr[27:26] == 2'b01);
+    assign ter_tru = (IC_instr[31:29] == 3'b111)  & IC_instr[4] & ~|IC_instr[3:1];
     assign ALU_rc  = ((alu_op[5:3] == 3'b001) & |alu_op[1:0]) | (alu_op[5:3] == 3'b010);
 
     //So it was pretty bad just now, but I realized that my ISA kinda sucked,
@@ -258,6 +259,12 @@ module SAM (
                 rd_used = 1'b1;
                 ra_used = 1'b1;
             end
+            3'b111: begin
+                if (IC_instr[4]) begin
+                    {rd_used, rb_used, rc_used} = 3'b111;
+                    ra_used = |IC_instr[3:1];
+                end
+            end
             default: ;
         endcase
     end : REG_MUX
@@ -266,7 +273,7 @@ module SAM (
     //6'd61 is 1/255 least useful imo, and its to indicate that cmp_tru should
     //be written. In rarest cases it can clash, but shouldn't happen too often
     assign instr_rd = rd_is_rc ? IC_instr[10:5]  : rd_is_ra ? IC_instr[22:17] : rd_used ? IC_instr[28:23] : cmp_op ? 6'd61 : 6'd63;
-    assign instr_ra = ra_used  ? IC_instr[22:17] : cnt_tru ? 6'd61 : 6'd63;//? IC_instr[22:17] : 6'd63;
+    assign instr_ra = ra_used  ? IC_instr[22:17] : (cnt_tru | ter_tru) ? 6'd61 : 6'd63;//? IC_instr[22:17] : 6'd63;
     assign instr_rb = rb_used  ? IC_instr[16:11] : 6'd63;
     assign instr_rc = rc_is_ra ? IC_instr[22:17] : rc_is_rd ? IC_instr[28:23] : rc_used ? IC_instr[10:5] : 6'd63;
 
@@ -694,6 +701,7 @@ module SAM (
     logic  ISS_efp;
     assign ISS_efp = (ISS_instr[31:29] == 3'b000)
                    | ((ISS_instr[31:29] == 3'b010) & ISS_instr[0])
+                   | ((ISS_instr[31:29] == 3'b111) & ISS_instr[4] & ISS_instr[0])
                    | ((ISS_instr[31:29] == 3'b100) & ((ISS_instr[4:2] == 3'b000) | ((ISS_instr[4:2] == 3'b100) & (ISS_instr[10:7] == 4'b0101))));
 
     logic [1:0] ISS_a_bank, ISS_b_bank, ISS_c_bank;
@@ -1007,6 +1015,7 @@ module SAM (
     logic [5:0]  CONST_rd;
     logic [31:0] CONST_instr;
     logic [15:0] CONST_msk;
+    logic [15:0] CONST_trus;
     always_ff @(posedge clk) begin
         for (int i = 0; i < 16; i++) begin
             CONST_vanq_a[i] <= INIT_vanq_a;
@@ -1026,6 +1035,7 @@ module SAM (
         CONST_pack  <= INIT_pack;
         CONST_instr <= INIT_instr;
         CONST_msk   <= cnt_on;
+        CONST_trus  <= INIT_trus;
         CONST_rd    <= INIT_rd;
         CONST_slot  <= INIT_slot;
         CONST_abs_a <= (INIT_instr[31:29] == 3'b000) & INIT_instr[2];
@@ -1041,6 +1051,7 @@ module SAM (
     logic [5:0]  REG_rd;
     logic [31:0] REG_instr;
     logic [15:0] REG_msk;
+    logic [15:0] REG_trus;
     always_ff @(posedge clk) begin : READ
         for (int i = 0; i < 16; i++) begin
             if (CONST_vanq_a[i] | &CONST_sel_a[i]) begin
@@ -1076,6 +1087,7 @@ module SAM (
         REG_pack  <= CONST_pack;
         REG_instr <= CONST_instr;
         REG_msk   <= CONST_msk;
+        REG_trus  <= CONST_trus;
         REG_rd    <= CONST_rd;
         REG_slot  <= CONST_slot;
     end : READ
@@ -1264,15 +1276,19 @@ module SAM (
     logic [3:0]  XMU_opcode;
     logic [7:0]  XMU_sh_base;
     logic [0:0]  XMU_efp, XMU_signed;
+    logic [2:0]  XMU_cond;
+    logic [15:0] XMU_trus;
     always_ff @(posedge clk) begin : DECODER_JR
         zero_off    <= {dec_cexp, dec_int_sh, dec_int_op, dec_efp_op};
         late_off[0] <= {dec_sat_01, dec_abs_efp, dec_secret_code, dec_OPMODE3, dec_ALUMODE3, dec_OPMODE2, dec_int_mul,
                         dec_inmode, dec_sh_var, dec_sh_shr, dec_signed, dec_neg_c, dec_neg_p};
 
         //Moved XMU decoding to here, bc no point in decoding it along with GUCH ops
-        XMU_opcode <= CONST_instr[4:1]; //idk why did i expect to decode XMU_opcode per XMU variant
+        XMU_opcode <= (CONST_instr[31:29] == 3'b111) ? 4'b1100 : CONST_instr[4:1]; //idk why did i expect to decode XMU_opcode per XMU variant
         XMU_efp    <= CONST_instr[0];
         XMU_signed <= CONST_instr[5] | &CONST_instr[4:1]; //rc[0] is signed
+        XMU_cond   <= REG_instr[3:1];
+        XMU_trus   <= REG_trus;
         //21 for COS/SIN, 23 for EXP2, ATAN and FRACT, conf for KURV, rest
         //doesn't case, which allows for this neat ternary, atp its not
         //ternary, like i abused ternary so much in my life. Also SIN/COS
@@ -1478,7 +1494,7 @@ module SAM (
     logic  [31:0] XMUM_CRRY [0:15][0:15]; //just noticed that it spells x mum lmao
     logic  [0:0]  REG_isGUCH, REG_isXMUM;
     assign REG_isGUCH = (REG_instr[31:29] == 3'b000) | (REG_instr[31:29] == 3'b001) | (REG_instr[31:29] == 3'b100) | (REG_instr[31:29] == 3'b110) | REG_isPUSH;
-    assign REG_isXMUM = (REG_instr[31:29] == 3'b010) & ~(~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]));
+    assign REG_isXMUM = ((REG_instr[31:29] == 3'b010) & ~(~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]))) | ((REG_instr[31:29] == 3'b111) & REG_instr[4]);
 
     logic  [0:0]  wb_fire;
     logic  [4:0]  wb_pack;
@@ -1661,7 +1677,8 @@ module SAM (
 
                 .efp_op(XMU_efp), .signed_op(XMU_signed),
                 .opcode(XMU_opcode[2:0]),
-                .a(a[lane]), .b(b[lane]), .c(c[lane]),
+                .a({2'b00, a[lane]}), .b(b[lane]), .c(c[lane]),
+                .cmp_tru(XMU_trus[lane]), .ter_cond(XMU_cond),
 
                 .result(XMUM_result[lane])
             );
