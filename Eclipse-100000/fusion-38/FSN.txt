@@ -25,6 +25,14 @@ Each lane has 3 banks (1 BRAM18 each), bank = reg[5:4], BRAM address = {pack_id,
 Register fields sit in the same place in every group: rd [28:23], ra [22:17], rb [16:11], rc [10:5].
 A register field an instruction doesn't use holds parameters instead.
 
+//Poison
+Every internal register including ffs and all gpu caches store 2 poison bits at [34:32].
+4 codes for them
+00 - clean
+01 - bad input (neg log or zero div)
+10 - overflow, it got saturated
+11 - segfault, currently for arna only
+
 float     |     int
 48 : 1.0        1
 49 : -1.0       -1 (all ones)

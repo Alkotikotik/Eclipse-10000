@@ -1,7 +1,7 @@
 module XMU_M (
     //XMU-M - Xtended Math Unit - Misc
     //XMU-M performs min/max and clamp along with popcount and bitrev.
-    //XMU-M utilizes 114LUTs, 217FFs, has median worst critical path of 2.9ns.
+    //XMU-M utilizes 144LUTs, 361FFs, has median worst critical path of 2.9ns.
     //XMU-M has total of 3 pipeline stages.
     input logic clk,
 
@@ -9,8 +9,9 @@ module XMU_M (
     input logic [2:0] opcode,
     input logic [33:0] a,
     input logic [31:0] b, c,
-    input logic cmp_tru,
+
     input logic [2:0] ter_cond,
+    input logic cmp_tru,
 
     output logic [31:0] result
 );
