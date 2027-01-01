@@ -1,5 +1,7 @@
 module ARNA (
     //ARNA - Arena
+    //ARNA utilizes 60 LUTs 16BRAM18s and 0ffs on its own, and meets 2.5 target by
+    //implementing 2 pipeline stages on any day.
     //A small(actually pretty big) BRAM space where software can freely write/read
     //anything. I chose name Arena bc its somewhat similar to mem arenas in C.
     //Like a scratchpad, you can spill or write or store anything here its

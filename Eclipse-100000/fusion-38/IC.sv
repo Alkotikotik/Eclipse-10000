@@ -1,4 +1,10 @@
 module IC (
+    //IC - Instruction Cache
+    //IC is a strand-wise read-only LRU 8KB BRAM instruction cache
+    //IC utilizes 1039 LUTs, 4 BRAM18s and 1588ffs, and misses 2.5target by
+    //-0.126 atm by implementing 2 pipeline stages on a good day.
+    //
+    //But if SAM would get past it, it should be an easy fix.
     //here we are again i cache
     input logic clk,
     input logic rst_n,

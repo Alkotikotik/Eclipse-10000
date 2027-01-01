@@ -1,5 +1,9 @@
 module DC (
     //DC - Data Cache
+    //DC is a 32KB read-only strand-wise data cache
+    //DC utilizes 574LUTs, 16BRAM18s and 346ffs and does meet 2.5ns target by
+    //implementing 6 pipeline stages on a good day
+    //
     //Data cache for fusion-38 its probably gonna be very similar to the IC
     //Or not idk, haven't wrriten it yet
     input logic clk,

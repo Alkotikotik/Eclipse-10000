@@ -1,5 +1,15 @@
 module COAL (
     //COAL - Combines Overlapping Addresses of Lanes aka Coalescer
+    //COAL utilizes 4182 LUTs and 4309ffs, ans meets 2.5 target by
+    //implementing 11 pipeline stages on a good day.
+    //With DC and ARNA added though it utilizes:
+    //4814LUTs, 32BRAM18s and 4664ffs as well as succesefully meets 2.5ns
+    //target with exactly 0.000ns slack. (I ran it with 2.225ns target tho and
+    //slack was -0.212ns, so its slightly better than that)
+    //
+    //Also dude ik that coal has too much commentary already but can i just
+    //say how nicely fusion comes together, i love it so much already
+    //
     //Coalescer that takes addresses from 12 lanes and produces row numberf
     //from them, the pipeline looks like that
     //               [- DC
