@@ -151,7 +151,7 @@ module SAM (
     logic [3:0]  PACKs_blk     [0:31]; //That gives better results on load heavy kernels and prett cheap, wait i think i told it already somewhere
     logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
     logic [15:0] PACKs_trus    [0:31];
-    (* ram_style = "distributed" *) logic [15:0][1:0] PACKs_cmpoison [0:31];
+    (* ram_style = "distributed" *) logic [31:0] PACKs_cmpoison [0:31];
     logic [1:0]  PACKs_cnfq    [0:31];
     logic [31:0] PACKs_isXMUT, PACKs_isATAN, PACKs_isCF, PACKs_isMEM;
     logic [31:0] PACKs_iws; //one bit per PACK to indicate whether it waits on memory or not, rn only for instr mem but ill prolly reuse it for dc too
@@ -1624,7 +1624,7 @@ module SAM (
         end
     end : C_CNTER
 
-    (* ram_style = "distributed" *) logic [15:0][1:0] C_poison [0:127];
+    (* ram_style = "distributed" *) logic [31:0] C_poison [0:127];
     logic  [15:0][1:0] a_poison, poison_now;
     always_comb begin : A_POISON
         for (int i = 0; i < 16; i++) begin
