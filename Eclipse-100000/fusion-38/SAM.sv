@@ -1266,6 +1266,7 @@ module SAM (
                     end
                 endcase
             end
+            default: ;
         endcase
     end : DECODER_MJ
 
