@@ -59,7 +59,7 @@ module COAL (
     output logic Q_Q_full,
     output logic bad_stack, bad_heap,
 
-    //from whatever
+    //from whatever UC
     input logic UC_rdy,
 
     //to whatever
