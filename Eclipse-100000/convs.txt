@@ -1,0 +1,43 @@
+Alright so after writing a bunch of sv rtl i think its finally time i settle on and formalize my code conventions. They are mostly extensions of what i currently use.
+
+1. Variables
+STAGE_signal is a ff belonging to a stage, meaning written in a stage and usually read in a stage + 1
+stage_signal is an combinational signal belonging to a stage
+
+MODULE_signal is an output ff going out of module
+module_signal is an output comb signal going out of module
+Next module has the exact same name on its inputs, so its clear whether its input or output based on which module you are in right now
+
+isSTAGE_valid is purely for valid stages signals, usually for stalling
+
+Keyword table
+vld : valid
+rdy : well ready
+awck: another module acknowledged the signal
+msk : mask
+hot : one hot vector
+
+Also limit is one underscore per variable name, not considering STAGE_ or MODULE_ prefixes
+
+Constants
+I think its time i should be starting to use localparams, if i ever do end up doing it i will use cCONST_NAME
+
+Alignment
+I usually align my code, but i don't think it should be a convention, what should be is a [0:0] can be used to align signal declarations.
+
+2. Always blocks
+Important always blocks should be named using ALL_CAPITAL. So they can be easily viewed in a nice table using nvim or whatever else.
+
+3. Stages
+Stages are really important, they must have a
+//=> STAGE (Full name) <=//
+Declaration, STAGE must not be more than 6 letter. If stage is split into several cycles, number postfix can be added and it does not count toward 6 letter limit. Multi-cycle stage number postfixes must start with 0.
+Sometimes split stages can be implemented such as
+//=> ONEST / DIFFST (Full name one / full name diff) <=//
+But only rarely
+
+4. Modules
+Module names must be in CAPITAL case and no more than 5 letters.
+
+5. Comments
+I write whatever the fuck i want there
