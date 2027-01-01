@@ -601,7 +601,10 @@ module COAL (
         for (int i = 0; i < 16; i++) begin
             if (~SCAGA0_tag[14]) begin //wasting a goddamn LUT
                 if (~SCAGA0_tag[13]) begin //stack
-                    bad_arna[i] = (SCAGA0_line != 26'h0) | ({1'b0, SCAGA0_addrlo[i]} >= ARNA_size);
+                    //For neighbor stack, loads can technically "segfault" but stores can't
+                    //Neighbor stack is when one lane accesses other's lane
+                    //data btw, its apparently useful for ddx so here it is
+                    bad_arna[i] = (SCAGA0_line[25:4] != 22'h0) | (|SCAGA0_line[3:0] & ~SCAGA0_tag[15]) | ({1'b0, SCAGA0_addrlo[i]} >= ARNA_size);
                 end else begin
                     bad_arna[i] = (SCAGA0_line[25:9] != 17'h0) | ({1'b0, ~SCAGA0_line[8:5]} < ARNA_size);
                 end
@@ -689,7 +692,9 @@ module COAL (
         DLY0_bad  <= {16{~SCAGA1_rply}} & SCAGA1_bad;
         DLY0_tag  <= (SCAGA1_rply ? RPLY[SCAGA1_slot][21:0] : {COAL_memsz, COAL_row, COAL_last, COAL_PACK, COAL_rd, COAL_slot}) | {18'h0, SCAGA1_beat, 2'h0};
         for (int i = 0; i < 16; i++) begin
-            DLY0_src[i] <= SCAGA1_rply ? RPLY[SCAGA1_slot][4*i + 22 +: 4] | {2'h0, SCAGA1_beat} : COAL_op[0] ? COAL_addrlo[i] | {2'h0, SCAGA1_beat} : 4'(i);
+            //xoring(at the end) works for neighboring stack but does nothing
+            //to regular accesses bc line is always_ 0 for arna stack
+            DLY0_src[i] <= SCAGA1_rply ? RPLY[SCAGA1_slot][4*i + 22 +: 4] | {2'h0, SCAGA1_beat} : COAL_op[0] ? COAL_addrlo[i] | {2'h0, SCAGA1_beat} : 4'(i) ^ cyc_line[3:0];
         end
         DLY0_isDC <= SCAGA1_rply | DC_awck;
         DLY0_end  <= beat_end;
