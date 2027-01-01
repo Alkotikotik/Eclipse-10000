@@ -1,6 +1,8 @@
 module ATOM (
     //ATOM - Assembly of Threads, Operands and Memory
     //Bro's cooking with those names
+    //Dudee its actually 350MHz i was expecting it to fail, but no SAM is the
+    //limiter, so i gotta optimize it and im golden
     //Ull see what ATOM is in a second
     input logic clk,
     input logic rst_n,

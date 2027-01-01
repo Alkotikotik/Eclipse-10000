@@ -159,6 +159,5 @@ module tb;
             new_mem = 0;
         repeat (300) @(negedge clk);
         $finish;
-
     end
 endmodule
