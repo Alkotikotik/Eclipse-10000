@@ -1625,17 +1625,17 @@ module SAM (
     end : C_CNTER
 
     (* ram_style = "distributed" *) logic [31:0] C_poison [0:127];
-    logic  [15:0][1:0] a_poison, poison_now;
-    always_comb begin : A_POISON
+    logic  [15:0][1:0] reg_poison, C_poison_now;
+    always_comb begin : REG_POISON
         for (int i = 0; i < 16; i++) begin
-            a_poison[i] = a[i][33:32];
+            reg_poison[i] = a[i][33:32];
         end
-    end : A_POISON
+    end : REG_POISON
 
     always_ff @(posedge clk) begin : C_POISONER
-        poison_now <= C_poison[{DLY2_PACK, DLY2_slot}];
+        C_poison_now <= C_poison[{DLY2_PACK, DLY2_slot}];
         if (new_mem & REG_instr[2] & ~&REG_rd) begin
-            C_poison[{REG_pack, REG_slot}] <= a_poison;
+            C_poison[{REG_pack, REG_slot}] <= reg_poison;
         end
     end : C_POISONER
 
@@ -1658,7 +1658,7 @@ module SAM (
                 C_hQ <= C_hQ + 5'h1;
                 C_Q  [C_hQ] <= {C_Q_done, GA_PACK, GA_rd, GA_slot, GA_lmsk};
                 for (int i = 0; i < 16; i++) begin
-                    C_Q_D[C_hQ][34*i +: 34] <= {|poison_now[i] ? poison_now[i] : GA_data[i][33:32], GA_data[i][31:0]};
+                    C_Q_D[C_hQ][34*i +: 34] <= {|C_poison_now[i] ? C_poison_now[i] : GA_data[i][33:32], GA_data[i][31:0]};
                 end
             end
             wb_coal <= 1'b0;

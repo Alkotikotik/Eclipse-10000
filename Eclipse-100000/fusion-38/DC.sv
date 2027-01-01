@@ -8,15 +8,15 @@ module DC (
     //From COAL
     input  logic [25:0] cyc_line,
     input  logic [25:0] SCAGA0_line,
-    input  logic [0:0]  COAL_isDC,
+    input  logic [0:0]  coal_scaga1_isDC,
     input  logic [1:0]  SCAGA1_beat,
     input  logic beat_more,
 
     output logic [31:0] DC_out [0:15],
     output logic DC_miss,
-    output logic DC_awck,
+    output logic DC_awck, dc_scaga1_awck,
     output logic [4:0] DC_ms,
-    output logic [0:0] SCAGA1_rply,
+    output logic [0:0] SCAGA1_rply, dc_scaga1_rply,
     output logic [4:0] SCAGA1_slot,
     output logic [4:0] RPLY_slot,
 
@@ -35,10 +35,8 @@ module DC (
     //but well what can you do. And yeah this doesn't add any latency, but
     //this is DC only, its like complicated idk how to name it or where to put
     //it so just let it be here.
-    logic  hold;
     logic  [25:0] tag_line;
-    assign hold     = COAL_isDC & ~DC_awck;
-    assign tag_line = RPLY_vld ? RPLY_line : hold ? cyc_line : SCAGA0_line;
+    assign tag_line = RPLY_vld ? RPLY_line : SCAGA1_hold ? cyc_line : SCAGA0_line;
 
     //So in my CPU cache i did just a direct addressing, in this case it would
     //have been cyc_line[8:0], and its fine for a cpu bc data is rarely 32KB
@@ -84,14 +82,18 @@ module DC (
         end : TAG_BANK
     endgenerate
 
-    logic [0:0] SCAGA1_ok;
+    logic [0:0] SCAGA1_hold, scaga1_ok;
+    assign dc_scaga1_rply = beat_more ? SCAGA1_rply : RPLY_vld;
+    assign scaga1_ok      = ~RPLY_vld & ~clr_vld & ~DC_clr & (free_cnt > 6'd2);
     always_ff @(posedge clk or negedge rst_n) begin : SCAGA1_RST
         if (!rst_n) begin
             SCAGA1_rply <= 1'b0;
-            SCAGA1_ok   <= 1'b0;
+            SCAGA1_hold <= 1'b0;
+            DC_awck     <= 1'b0;
         end else begin
-            SCAGA1_rply <= beat_more ? SCAGA1_rply : RPLY_vld;
-            SCAGA1_ok   <= ~RPLY_vld & ~clr_vld & ~DC_clr & (free_cnt > 6'd2);
+            SCAGA1_rply <= dc_scaga1_rply;
+            SCAGA1_hold <= coal_scaga1_isDC & ~dc_scaga1_awck;
+            DC_awck     <= dc_scaga1_awck;
         end
     end : SCAGA1_RST
 
@@ -158,7 +160,7 @@ module DC (
     end : RD_CRRY
 
     //DC is all ones
-    assign DC_awck = COAL_isDC & ~SCAGA1_rply & (|SCAGA1_beat | SCAGA1_ok);
+    assign dc_scaga1_awck = coal_scaga1_isDC & ~dc_scaga1_rply & (beat_more | scaga1_ok);
 
     //For merging, top 5bits are req_id rest are cyc_line[25:6]
     //Addresssed by cyc_line[5:0], it yields about 9 in 19million wrong merges,

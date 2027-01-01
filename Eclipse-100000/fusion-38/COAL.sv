@@ -50,7 +50,7 @@ module COAL (
     output logic bad_stack, bad_heap,
 
     //from whatever
-    input logic COAL_awck,
+    input logic UC_rdy,
 
     //to whatever
     output logic [25:0] cyc_line,    //outputs one line per cycle
@@ -73,13 +73,13 @@ module COAL (
 
     //from something maybe, hopefully
     output logic [25:0] SCAGA0_line,
-    output logic COAL_isDC,
+    output logic coal_scaga1_isDC,
     output logic [1:0]  SCAGA1_beat,
     output logic beat_more,
-    input  logic DC_awck,
+    input  logic DC_awck, dc_scaga1_awck,
     input  logic DC_miss,
 
-    input logic SCAGA1_rply,
+    input logic SCAGA1_rply, dc_scaga1_rply,
     input logic [4:0]  SCAGA1_slot,
     input logic [4:0]  RPLY_slot,
     input logic [4:0]  DC_ms, //miss slot
@@ -137,6 +137,7 @@ module COAL (
     (* ram_style = "distributed" *) logic [17:0]  Q_Q_tag  [0:31];
     (* ram_style = "distributed" *) logic [543:0] Q_Q_data [0:31];
     (* ram_style = "distributed" *) logic [23:0]  Q_Q_bump [0:31];
+    (* ram_style = "distributed" *) logic [3:0]   Q_Q_ldr  [0:31];
 
     logic  Q_emp, Q_pop, Q_free;
     logic  [5:0]  Q_hQ, Q_tQ, Q_fQ; //head and tail
@@ -172,6 +173,22 @@ module COAL (
         end
     end : BUMPER
 
+    //So i now store the winner as a simple address rather then a hot vector
+    //I do it by first finding in what group is it (0-4) and then finding
+    //within lowest group where it exists. And stores it in the Q_Q_ldr
+    //LDR is leader btw not load
+    logic [2:0]      addr_any;
+    logic [3:0][1:0] addr_fst;
+    logic [3:0]      addr_ldr;
+    always_comb begin : ADDR_LDR
+        for (int i = 0; i < 4; i++) begin
+            addr_fst[i] = ADDR_msk[4*i] ? 2'd0 : ADDR_msk[4*i+1] ? 2'd1 : ADDR_msk[4*i+2] ? 2'd2 : 2'd3;
+        end
+        addr_any      = {|ADDR_msk[11:8], |ADDR_msk[7:4], |ADDR_msk[3:0]};
+        addr_ldr[3:2] = addr_any[0] ? 2'd0 : addr_any[1] ? 2'd1 : addr_any[2] ? 2'd2 : 2'd3; //lowest bit, as usual
+        addr_ldr[1:0] = addr_fst[addr_ldr[3:2]];
+    end : ADDR_LDR
+
     always_ff @(posedge clk) begin : Q_WR
         if (ADDR_new) begin
             Q_Q     [Q_hQ[4:0]] <= addr_hi;
@@ -180,6 +197,7 @@ module COAL (
             Q_Q_tag [Q_hQ[4:0]] <= ADDR_tag;
             Q_Q_data[Q_hQ[4:0]] <= ADDR_data;
             Q_Q_bump[Q_hQ[4:0]] <= addr_bump;
+            Q_Q_ldr [Q_hQ[4:0]] <= addr_ldr;
         end
     end : Q_WR
 
@@ -216,7 +234,6 @@ module COAL (
     //rewrite but im good with that.
     //As for PICK stage it picks
     logic [15:0] left; //right
-    logic [15:0] pick;
     logic [17:0] tag;
     logic [5:0]  head_tag;
     logic [4:0]  idx;
@@ -224,7 +241,6 @@ module COAL (
     always_comb begin : PICK_LANE
         idx  = CMP1_again ? CMP1_idx  : Q_tQ[4:0]; //if not finished yet, continue, if finished - fetch new instr
         left = CMP1_again ? CMP1_left : Q_Q_msk[Q_tQ[4:0]]; //and new mask
-        pick = left & (~left + 16'h1); //lowest bit, as usual
         tag  = Q_Q_tag[idx];
         head_tag = {Q_Q_tag[Q_tQ[4:0]][15], Q_Q_tag[Q_tQ[4:0]][12:8]};
         //so for a 4x load row stays the same for 4 cycles and only addrlo
@@ -232,15 +248,30 @@ module COAL (
         row  = CMP1_again ? CMP1_row + {4'h0, CMP1_memsz} + 6'h1 : {4'h0, tag[17:16]};
     end : PICK_LANE
 
+    //Find the same one for CMP1_left
+    logic [2:0]      pick_any;
+    logic [3:0][1:0] pick_fst;
+    logic [1:0]      pick_grp;
+    logic [3:0]      pick_ldr;
+    always_comb begin : AGAIN_LDR
+        for (int i = 0; i < 4; i++) begin
+            pick_fst[i] = CMP1_left[4*i] ? 2'd0 : CMP1_left[4*i+1] ? 2'd1 : CMP1_left[4*i+2] ? 2'd2 : 2'd3;
+        end
+        pick_any = {|CMP1_left[11:8], |CMP1_left[7:4], |CMP1_left[3:0]};
+        pick_grp = pick_any[0] ? 2'd0 : pick_any[1] ? 2'd1 : pick_any[2] ? 2'd2 : 2'd3;
+        pick_ldr = CMP1_again ? {pick_grp, pick_fst[pick_grp]} : Q_Q_ldr[Q_tQ[4:0]];
+    end : AGAIN_LDR
+
     logic [15:0][25:0] PICK_lines;
-    logic [15:0] PICK_hot, PICK_left;
+    logic [15:0] PICK_left;
+    logic [3:0]  PICK_ldr;
     logic [17:0] PICK_tag;
     logic [4:0]  PICK_idx;
     logic [5:0]  PICK_row;
     always_ff @(posedge clk) begin : PICK_CRRY
         if (CMP1_take) begin
             PICK_lines <= Q_Q[idx];
-            PICK_hot   <= pick;
+            PICK_ldr   <= pick_ldr;
             PICK_left  <= left;
             PICK_tag   <= tag;
             PICK_idx   <= idx;
@@ -264,12 +295,7 @@ module COAL (
     //Compare all addresses only to one leader address, and merges ones with
     //the same line. Thats much better than i had before
     logic [25:0] pick_line;
-    always_comb begin : LDR_LINE
-        pick_line = 26'h0;
-        for (int i = 0; i < 16; i++) begin
-            pick_line = pick_line | (PICK_lines[i] & {26{PICK_hot[i]}});
-        end
-    end : LDR_LINE
+    assign pick_line = PICK_lines[PICK_ldr];
 
     //start CMP for a lower half, bc it just wouldn't fit as i discovered from
     //previos version
@@ -451,13 +477,22 @@ module COAL (
         end
     end : SCAGA0
 
+    //So scaga was the worst path, hence i just precomputed it early, as usual
+    //nothing extraordinary
     logic  SCAGA0_vld, SCAGA0_take;
-    assign SCAGA0_take = ~SCAGA0_vld | (SCAGA1_take & ~SCAGA_wait);
+    assign SCAGA0_take = ~SCAGA0_vld | (SCAGA1_take & ~SCAGA0_wait);
+
+    logic  SCAGA0_wait, scaga0_wait;
+    assign scaga0_wait = DLY1_vld & (SCAGA0_take ? CMP1_vld & ~CMP1_op[2] : SCAGA0_vld & ~SCAGA0_tag[15]);
     always_ff @(posedge clk or negedge rst_n) begin : SCAGA0_RST
         if (!rst_n) begin
-            SCAGA0_vld <= 1'b0;
-        end else if (SCAGA0_take) begin
-            SCAGA0_vld <= CMP1_vld;
+            SCAGA0_vld  <= 1'b0;
+            SCAGA0_wait <= 1'b0;
+        end else begin
+            SCAGA0_wait <= scaga0_wait;
+            if (SCAGA0_take) begin
+                SCAGA0_vld <= CMP1_vld;
+            end
         end
     end : SCAGA0_RST
 
@@ -468,11 +503,12 @@ module COAL (
     logic [5:0]  SCAGA0_row;
     logic [3:0]  SCAGA0_addrlo [0:15];
     logic [33:0] SCAGA0_data   [0:15];
-    logic [4:0]  SCAGA0_idx, st_idx;
+    logic [4:0]  SCAGA0_idx, SCAGA0_stidx, scaga0_stidx;
     logic [15:0][33:0] st_data;
-    assign st_idx  = SCAGA_wait ? SCAGA0_idx : CMP1_idx;
-    assign st_data = Q_Q_data[st_idx];
+    assign scaga0_stidx = scaga0_wait ? (SCAGA0_take ? CMP1_idx : SCAGA0_idx) : (CMP1_take ? CMP0_idx : CMP1_idx);
+    assign st_data      = Q_Q_data[SCAGA0_stidx];
     always_ff @(posedge clk) begin : SCAGA0_CRRY
+        SCAGA0_stidx <= scaga0_stidx;
         if (SCAGA0_take) begin
             SCAGA0_line <= CMP1_line;
             SCAGA0_lmsk <= CMP1_lmsk;
@@ -496,7 +532,7 @@ module COAL (
     //additional latency doesn't matter whatsoever rn bc I am still on the
     //track to fitting under REG+14 cycles hit mem access which is crucial.
     always_ff @(posedge clk) begin : SCAGA0_IN
-        if (DLY1_vld | SCAGA_wait | SCAGA0_take) begin
+        if (DLY1_vld | SCAGA0_wait | SCAGA0_take) begin
             for (int i = 0; i < 16; i++) begin
                 SCAGA0_data[i] <= DLY1_vld ? (DLY1_isDC ? {2'b00, DC_out[i]} : ARNA_rdata[i]) : st_data[{i[1:0], i[3:2]}];
             end
@@ -522,9 +558,6 @@ module COAL (
         end
     end : SCAGA
 
-    logic  SCAGA_wait;
-    assign SCAGA_wait = SCAGA0_vld & DLY2_vld & ~SCAGA0_tag[15];
-
     always_ff @(posedge clk) begin : SCAGA1
         if (SCAGA1_take) begin
             COAL_we <= SCAGA0_we & ~bad_arna;
@@ -534,15 +567,29 @@ module COAL (
         end
     end : SCAGA1
 
-    logic  SCAGA1_take;
-    assign SCAGA1_take = ~COAL_vld | (COAL_awck & ~SCAGA1_rply & (COAL_end | (DC_miss & |SCAGA1_beat)));
+    logic  SCAGA1_take, SCAGA1_done, SCAGA1_abort, SCAGA1_more;
+    assign SCAGA1_take = SCAGA1_done | (SCAGA1_abort & DC_miss);
+
+    logic  scaga1_vld, scaga1_far, scaga1_awck;
+    assign scaga1_vld       = SCAGA1_take ? SCAGA0_vld & ~SCAGA0_wait       : COAL_vld;
+    assign coal_scaga1_isDC = SCAGA1_take ? SCAGA0_vld & &SCAGA0_tag[15:13] : COAL_isDC;
+    assign scaga1_far       = SCAGA1_take ? SCAGA0_tag[14]                  : COAL_op[1];
+    assign scaga1_awck      = dc_scaga1_awck | (scaga1_vld & ~coal_scaga1_isDC & (~scaga1_far | UC_rdy));
+
+    logic  COAL_isDC;
     always_ff @(posedge clk or negedge rst_n) begin : SCAGA1_RST
         if (!rst_n) begin
-            COAL_vld  <= 1'b0;
-            COAL_isDC <= 1'b0;
-        end else if (SCAGA1_take) begin
-            COAL_vld  <= SCAGA0_vld & ~SCAGA_wait;
-            COAL_isDC <= SCAGA0_vld & &SCAGA0_tag[15:13];
+            COAL_vld     <= 1'b0;
+            COAL_isDC    <= 1'b0;
+            SCAGA1_done  <= 1'b1;
+            SCAGA1_abort <= 1'b0;
+            SCAGA1_more  <= 1'b0;
+        end else begin
+            COAL_vld     <= scaga1_vld;
+            COAL_isDC    <= coal_scaga1_isDC;
+            SCAGA1_done  <= ~scaga1_vld | (scaga1_awck & ~dc_scaga1_rply & scaga1_coalend);
+            SCAGA1_abort <= scaga1_awck & ~dc_scaga1_rply & beat_more;
+            SCAGA1_more  <= dc_scaga1_rply ? ~scaga1_rplyend : scaga1_awck & ~scaga1_coalend;
         end
     end : SCAGA1_RST
 
@@ -550,9 +597,7 @@ module COAL (
     //out-of-bounds access
     logic [15:0] bad_arna;
     always_comb begin : GUARD
-        bad_arna  = 16'h0;
-        bad_stack = 1'b0;
-        bad_heap  = 1'b0;
+        bad_arna = 16'h0;
         for (int i = 0; i < 16; i++) begin
             if (~SCAGA0_tag[14]) begin //wasting a goddamn LUT
                 if (~SCAGA0_tag[13]) begin //stack
@@ -561,22 +606,22 @@ module COAL (
                     bad_arna[i] = (SCAGA0_line[25:9] != 17'h0) | ({1'b0, ~SCAGA0_line[8:5]} < ARNA_size);
                 end
             end
-            if (SCAGA0_vld & SCAGA0_lmsk[i]) begin //ignore msked as usual
-                bad_stack = bad_stack | (bad_arna[i] & ~SCAGA0_tag[13]);
-                bad_heap  = bad_heap  | (bad_arna[i] &  SCAGA0_tag[13]);
-            end
         end
     end : GUARD
 
-    logic [1:0] SCAGA1_memsz, beat_nxt;
-    logic [0:0] RPLY_end, COAL_end;
+    logic  [1:0] SCAGA1_memsz, beat_nxt;
+    logic  [0:0] RPLY_end, COAL_end;
     assign beat_nxt = SCAGA1_beat + 2'h1;
+
+    logic  scaga1_rplyend, scaga1_coalend;
+    assign scaga1_rplyend = beat_more ? beat_nxt == SCAGA1_memsz : ~|RPLY[RPLY_slot][21:20];
+    assign scaga1_coalend = beat_more ? beat_nxt == COAL_memsz   : SCAGA1_take ? ~|SCAGA0_tag[17:16] : ~|COAL_memsz;
     always_ff @(posedge clk) begin : SIZE_FF
         if (~beat_more) begin
             SCAGA1_memsz <= RPLY[RPLY_slot][21:20];
         end
-        RPLY_end <= beat_more ? beat_nxt == SCAGA1_memsz : ~|RPLY[RPLY_slot][21:20];
-        COAL_end <= beat_more ? beat_nxt == COAL_memsz   : SCAGA1_take ? ~|SCAGA0_tag[17:16] : ~|COAL_memsz;
+        RPLY_end <= scaga1_rplyend;
+        COAL_end <= scaga1_coalend;
     end : SIZE_FF
 
     //scaga beat counts up if there are more incoming beast, otherwise resets
@@ -585,8 +630,8 @@ module COAL (
     logic beat_last; //don't feel like [0:0]
     always_comb begin : X4
         beat_end  = SCAGA1_rply ? RPLY_end : COAL_end;
-        beat_last = beat_end | (DC_miss & |SCAGA1_beat);
-        beat_more = (SCAGA1_rply | COAL_awck) & ~beat_last;
+        beat_last = ~SCAGA1_more | (DC_miss & |SCAGA1_beat);
+        beat_more = ~beat_last;
     end : X4
 
     always_ff @(posedge clk or negedge rst_n) begin : X4_FF
@@ -603,7 +648,7 @@ module COAL (
         if (SCAGA1_take) begin
             cyc_line  <= SCAGA0_line;
             SCAGA1_bad <= bad_arna;
-            COAL_lmsk <= SCAGA0_lmsk; //can't stress more how much i love hardware tricks
+            COAL_lmsk <= SCAGA0_lmsk;
             COAL_last <= SCAGA0_last;
             COAL_row  <= SCAGA0_row;
             {COAL_memsz, COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= SCAGA0_tag;
@@ -612,6 +657,11 @@ module COAL (
             end
         end
     end : SCAGA1_CRRY
+
+    logic  scaga1_anybad;
+    assign scaga1_anybad = COAL_vld & |(SCAGA1_bad & COAL_lmsk); //ignore msked as usual
+    assign bad_stack     = scaga1_anybad & ~COAL_op[0];
+    assign bad_heap      = scaga1_anybad &  COAL_op[0];
 
     //=> DLY0 (Delay 0) <=//
     //So essentially two DLY stages that delay all those signals for the SAM.

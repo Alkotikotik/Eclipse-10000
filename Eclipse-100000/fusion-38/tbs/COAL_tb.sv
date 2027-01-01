@@ -23,8 +23,7 @@ module tb;
     logic Q_Q_full;
     logic bad_stack, bad_heap;
 
-    logic COAL_awck; //for now
-    assign COAL_awck = ARNA_awck | DC_awck;
+    logic UC_rdy = 1'b0; //for now
     logic [25:0] cyc_line;
 
     logic COAL_vld;
@@ -43,13 +42,13 @@ module tb;
     logic ARNA_awck;
     logic [33:0] ARNA_rdata [0:15];
 
-    logic DC_awck, DC_miss;
+    logic DC_awck, dc_scaga1_awck, DC_miss;
     logic [4:0] DC_ms;
-    logic SCAGA1_rply;
+    logic SCAGA1_rply, dc_scaga1_rply;
     logic [4:0] SCAGA1_slot;
     logic [4:0] RPLY_slot;
     logic [25:0] SCAGA0_line;
-    logic COAL_isDC;
+    logic coal_scaga1_isDC;
     logic [1:0] SCAGA1_beat;
     logic beat_more;
     logic DC_clr = 0;
