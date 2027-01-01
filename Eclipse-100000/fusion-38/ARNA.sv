@@ -10,13 +10,13 @@ module ARNA (
 
     //to COAL
     output logic ARNA_awck,
-    output logic [31:0] ARNA_rdata [0:15],
+    output logic [33:0] ARNA_rdata [0:15],
 
     //from COAL
     input logic [8:0]  cyc_line,
     input logic [0:0]  COAL_vld,
     input logic [15:0] COAL_we,
-    input logic [31:0] COAL_data   [0:15],
+    input logic [33:0] COAL_data   [0:15],
     input logic [3:0]  COAL_addrlo [0:15],
     input logic [1:0]  COAL_op,
     input logic [4:0]  COAL_PACK,
@@ -78,7 +78,7 @@ module ARNA (
     genvar bram;
     generate //i love these mem gen blocks
         for (bram = 0; bram < 16; bram++) begin : MEM //16 BRAM18s actually, for read ports ofc in SDP
-            (* ram_style = "block" *) logic [31:0] ARNA_data [0:511];
+            (* ram_style = "block" *) logic [33:0] ARNA_data [0:511];
 
             always_ff @(posedge clk) begin : ARNA_PORT
                 if (COAL_we[bram] & COAL_vld & ~COAL_op[1]) begin
@@ -96,5 +96,5 @@ module ARNA (
 
     //=> BRAM0 (BRAM 0) <=//
     //i just do it so i can fast search total amount of stages
-    logic [31:0] BRAM0_dly [0:15];
+    logic [33:0] BRAM0_dly [0:15];
 endmodule

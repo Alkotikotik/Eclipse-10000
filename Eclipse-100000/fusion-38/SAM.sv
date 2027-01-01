@@ -38,7 +38,7 @@ module SAM (
     output logic [12:0] imm13,
     output logic [15:0] mem_msk,
     output logic [2:0]  mem_op,
-    output logic [31:0] mem_data [0:15],
+    output logic [33:0] mem_data [0:15],
 
     output logic [4:0]  mem_PACK,
     output logic [5:0]  mem_rd,
@@ -51,7 +51,7 @@ module SAM (
 
     input  logic [0:0]  GA_vld,
     input  logic [15:0] GA_lmsk,
-    input  logic [31:0] GA_data [0:15],
+    input  logic [33:0] GA_data [0:15],
     input  logic [0:0]  GA_last,
     input  logic [5:0]  GA_row,
     input  logic [4:0]  GA_PACK,
@@ -102,14 +102,14 @@ module SAM (
     logic [8:0]  RF_waddr [0:2];
     logic [0:0]  RF_we    [0:2]; //holy moly its legal
     logic [15:0] RF_wmsk;
-    logic [31:0] RF_wdata  [0:15][0:2];
-    logic [31:0] PACK_regs [0:15][0:2];
-    logic [31:0] PACK_rdata[0:15][0:2];
+    logic [33:0] RF_wdata  [0:15][0:2];
+    logic [33:0] PACK_regs [0:15][0:2];
+    logic [33:0] PACK_rdata[0:15][0:2];
     genvar lane, bank;
     generate
         for (lane = 0; lane < 16; lane++) begin : LANE
             for (bank = 0; bank < 3; bank++) begin : BANK
-                (* ram_style = "block" *) logic [31:0] RF [0:511];
+                (* ram_style = "block" *) logic [33:0] RF [0:511];
                 always_ff @(posedge clk) begin : W_R //world record
                     if (RF_we[bank] & RF_wmsk[lane]) begin
                         RF[RF_waddr[bank]]  <= RF_wdata[lane][bank];
@@ -151,6 +151,7 @@ module SAM (
     logic [3:0]  PACKs_blk     [0:31]; //That gives better results on load heavy kernels and prett cheap, wait i think i told it already somewhere
     logic [5:0]  PACKs_waitrd  [0:31]; //registers of PACK thats pending
     logic [15:0] PACKs_trus    [0:31];
+    (* ram_style = "distributed" *) logic [15:0][1:0] PACKs_cmpoison [0:31];
     logic [1:0]  PACKs_cnfq    [0:31];
     logic [31:0] PACKs_isXMUT, PACKs_isATAN, PACKs_isCF, PACKs_isMEM;
     logic [31:0] PACKs_iws; //one bit per PACK to indicate whether it waits on memory or not, rn only for instr mem but ill prolly reuse it for dc too
@@ -220,7 +221,7 @@ module SAM (
                 rd_used   = 1'b1;
                 rc_is_ra  = IC_instr[4:1] == 4'b1001;
                 ra_used   = ~rc_is_ra;
-                rb_used   = (IC_instr[4:1] == 4'b1000) | (IC_instr[4:1] == 4'b1001) | (IC_instr[4:1] == 4'b1111);
+                rb_used   = (IC_instr[4:1] == 4'b1000) | (IC_instr[4:1] == 4'b1001) | (IC_instr[4:1] == 4'b1111) | (IC_instr[4:1] == 4'b1101);
                 rc_used   = IC_instr[4:1] == 4'b1111;
                 XMU_instr = 1'b1;
             end
@@ -819,6 +820,7 @@ module SAM (
     logic [15:0] INIT_msk;
     logic [5:0]  INIT_cnt [0:15];
     logic [15:0] INIT_trus;
+    logic [15:0][1:0] INIT_cmpoison;
     logic [22:0] INIT_ret;
     logic [31:0] INIT_hot;
     always_ff @(posedge clk) begin : BIG_INIT
@@ -845,6 +847,7 @@ module SAM (
         INIT_msk   <= ISS_msk;
         INIT_cnt   <= cnt_rd;
         INIT_trus  <= PACKs_trus[PACK_ISS];
+        INIT_cmpoison <= PACKs_cmpoison[PACK_ISS];
         INIT_ret   <= PACKs_ret[{PACK_ISS, ISS_instr[25:23]}];
         INIT_hot   <= ISS_hot;
         INIT_rd    <= ISS_rd;
@@ -1009,13 +1012,14 @@ module SAM (
     (* keep = "true" *) logic [0:0] CONST_vanq_a [0:15], CONST_vanq_b [0:15], CONST_vanq_c [0:15];
     (* keep = "true" *) logic [1:0] CONST_sel_a  [0:15], CONST_sel_b  [0:15], CONST_sel_c  [0:15];
     logic [0:0]  isGUCH_IDa, isGUCH_IDb, isGUCH_IDc;
-    logic [0:0]  CONST_fire, CONST_abs_a;
+    logic [0:0]  CONST_fire, CONST_abs_a, CONST_tertru;
     logic [1:0]  CONST_slot;
     logic [4:0]  CONST_pack;
     logic [5:0]  CONST_rd;
     logic [31:0] CONST_instr;
     logic [15:0] CONST_msk;
     logic [15:0] CONST_trus;
+    logic [15:0][1:0] CONST_cmpoison;
     always_ff @(posedge clk) begin
         for (int i = 0; i < 16; i++) begin
             CONST_vanq_a[i] <= INIT_vanq_a;
@@ -1036,15 +1040,17 @@ module SAM (
         CONST_instr <= INIT_instr;
         CONST_msk   <= cnt_on;
         CONST_trus  <= INIT_trus;
+        CONST_cmpoison <= INIT_cmpoison;
         CONST_rd    <= INIT_rd;
         CONST_slot  <= INIT_slot;
         CONST_abs_a <= (INIT_instr[31:29] == 3'b000) & INIT_instr[2];
+        CONST_tertru <= (INIT_instr[31:29] == 3'b111) & INIT_instr[4] & ~|INIT_instr[3:1];
     end
 
     //=> REG (Register) <=//
     //Register this shit, for every lane mind you
     //Also bigass decoder for every GUCH signal
-    logic [31:0] a [0:15], b [0:15], c [0:15];
+    logic [33:0] a [0:15], b [0:15], c [0:15];
     logic [0:0]  REG_fire;
     logic [1:0]  REG_slot;
     logic [4:0]  REG_pack;
@@ -1059,7 +1065,7 @@ module SAM (
                     2'b00: a[i] <= PACK_rdata[i][0];
                     2'b01: a[i] <= PACK_rdata[i][1];
                     2'b10: a[i] <= PACK_rdata[i][2];
-                    2'b11: a[i] <= const_a | (isGUCH_IDa ? 32'(i) : 32'h0);
+                    2'b11: a[i] <= {{2{CONST_tertru}} & CONST_cmpoison[i], const_a | (isGUCH_IDa ? 32'(i) : 32'h0)};
                 endcase
             end
             if (CONST_abs_a) begin
@@ -1070,7 +1076,7 @@ module SAM (
                     2'b00: b[i] <= PACK_rdata[i][0];
                     2'b01: b[i] <= PACK_rdata[i][1];
                     2'b10: b[i] <= PACK_rdata[i][2];
-                    2'b11: b[i] <= const_b | (isGUCH_IDb ? 32'(i) : 32'h0);
+                    2'b11: b[i] <= {2'b00, const_b | (isGUCH_IDb ? 32'(i) : 32'h0)};
                 endcase
             end
             if (CONST_vanq_c[i] | &CONST_sel_c[i]) begin
@@ -1078,7 +1084,7 @@ module SAM (
                     2'b00: c[i] <= PACK_rdata[i][0];
                     2'b01: c[i] <= PACK_rdata[i][1];
                     2'b10: c[i] <= PACK_rdata[i][2];
-                    2'b11: c[i] <= const_c | (isGUCH_IDc ? 32'(i) : 32'h0);
+                    2'b11: c[i] <= {2'b00, const_c | (isGUCH_IDc ? 32'(i) : 32'h0)};
                 endcase
             end
         end
@@ -1099,7 +1105,9 @@ module SAM (
 
     always_comb begin : TO_COAL
         new_mem  = REG_fire & REG_isMEM;
-        ras      = a;
+        for (int i = 0; i < 16; i++) begin
+            ras[i] = a[i][31:0];
+        end
         mem_data = c;
         //some bs for multi and regular low 2bits for everything else
         imm13    = {REG_instr[16:6], REG_multi ? {REG_instr[5] & ~REG_instr[4], 1'b0} : REG_instr[5:4]};
@@ -1284,7 +1292,12 @@ module SAM (
                         dec_inmode, dec_sh_var, dec_sh_shr, dec_signed, dec_neg_c, dec_neg_p};
 
         //Moved XMU decoding to here, bc no point in decoding it along with GUCH ops
-        XMU_opcode <= (CONST_instr[31:29] == 3'b111) ? 4'b1100 : CONST_instr[4:1]; //idk why did i expect to decode XMU_opcode per XMU variant
+        unique case (CONST_instr[31:29])
+            3'b010:  XMU_opcode <= CONST_instr[4:1]; //idk why did i expect to decode XMU_opcode per XMU variant
+            3'b011:  XMU_opcode <= 4'b1010;
+            3'b111:  XMU_opcode <= 4'b1100;
+            default: XMU_opcode <= 4'b0000;
+        endcase
         XMU_efp    <= CONST_instr[0];
         XMU_signed <= CONST_instr[5] | &CONST_instr[4:1]; //rc[0] is signed
         XMU_cond   <= REG_instr[3:1];
@@ -1331,7 +1344,7 @@ module SAM (
     //solution is easy, send atan original ops on 12cycles delay so it arrives
     //just for the atan start.
     logic  [0:0]  DRN_new, DRN_act;
-    logic  [31:0] DRN_a [0:15];
+    logic  [33:0] DRN_a [0:15];
     logic  [3:0]  DRN_cnt;
     logic  [3:0]  DRN_opcode;
     logic  [7:0]  DRN_sh_base;
@@ -1404,11 +1417,11 @@ module SAM (
     end : DRN
 
     logic [0:0]  XMUT_atan, XMUT_last, XMUT_rpl;
-    logic [31:0] XMUT_a [0:1];
+    logic [33:0] XMUT_a [0:1];
     logic [3:0]  XMUT_opcode;
     logic [7:0]  XMUT_sh_base;
     logic [28:0] XMUT_tag;
-    logic [31:0] XMUT_dly [0:1][0:11];
+    logic [33:0] XMUT_dly [0:1][0:11];
     logic [11:0] ATAN_dly;
     always_ff @(posedge clk or negedge rst_n) begin : XMUT_CTRL
         if (!rst_n) begin
@@ -1454,8 +1467,8 @@ module SAM (
     //fuck it we ball. yeah im saying f-word now hell yeah
     //So as im here just decided to do writeback aswell, its cyclic too
     //And different for atan too.
-    logic [31:0] XMUT_result [0:1];
-    logic [31:0] DRN_res [0:15];
+    logic [33:0] XMUT_result [0:1];
+    logic [33:0] DRN_res [0:15];
     always_ff @(posedge clk) begin : XMUT_OUT
         ATAN_tag[0]  <= XMUT_tag;
         XMUT_tags[0] <= ATAN_last[12] ? ATAN_tag[12] : XMUT_tag;
@@ -1491,7 +1504,7 @@ module SAM (
     //in fact I absolutely love them, unsure yet which one i like more between
     //CPUs and GPUs.
     logic  [30:0] wb_tags [0:13];
-    logic  [31:0] XMUM_CRRY [0:15][0:15]; //just noticed that it spells x mum lmao
+    logic  [33:0] XMUM_CRRY [0:15][0:15]; //just noticed that it spells x mum lmao
     logic  [0:0]  REG_isGUCH, REG_isXMUM;
     assign REG_isGUCH = (REG_instr[31:29] == 3'b000) | (REG_instr[31:29] == 3'b001) | (REG_instr[31:29] == 3'b100) | (REG_instr[31:29] == 3'b110) | REG_isPUSH;
     assign REG_isXMUM = ((REG_instr[31:29] == 3'b010) & ~(~REG_instr[4] | (REG_instr[3] & ~REG_instr[1]))) | ((REG_instr[31:29] == 3'b111) & REG_instr[4]);
@@ -1509,7 +1522,7 @@ module SAM (
     logic  [0:0]   wb_coal;
     logic  [1:0]   wb_sel;
     logic  [4:0]   wb_C_tQ;
-    logic  [511:0] wb_coal_dat;
+    logic  [543:0] wb_coal_dat;
 
     logic  [0:0]   done_vld;
     logic  [4:0]   done_pack;
@@ -1517,6 +1530,13 @@ module SAM (
     assign done_vld  = wb_tags[11][30] ? ~&wb_tags[11][23:18] : (C_Q_pop & C_Q_hd[29]);
     assign done_pack = wb_tags[11][30] ?   wb_tags[11][28:24] : C_Q_hd[28:24];
     assign done_slot = wb_tags[11][30] ?   wb_tags[11][17:16] : C_Q_hd[17:16];
+
+    logic  [15:0][1:0] wb_cmpoison;
+    always_comb begin : CMPOISON
+        for (int i = 0; i < 16; i++) begin
+            wb_cmpoison[i] = XMUM_CRRY[11][i][33:32];
+        end
+    end : CMPOISON
 
     //Barrier between stages has been diffusing lately
     always_ff @(posedge clk) begin : WB_CRRY
@@ -1552,13 +1572,14 @@ module SAM (
                     2'b00: RF_wdata[i][j] <= GUCH_result[i];
                     2'b01: RF_wdata[i][j] <= XMUM_CRRY[11][i];
                     2'b10: RF_wdata[i][j] <= DRN_res[i];
-                    2'b11: RF_wdata[i][j] <= wb_coal_dat[32*i +: 32];
+                    2'b11: RF_wdata[i][j] <= wb_coal_dat[34*i +: 34];
                 endcase
             end
         end
         //again - 61th register indicated cmp op
         if (wb_fire & (wb_rd == 6'd61)) begin
-            PACKs_trus[wb_pack] <= cmp_tru;
+            PACKs_trus[wb_pack]     <= cmp_tru;
+            PACKs_cmpoison[wb_pack] <= wb_cmpoison;
         end
     end : WB_CRRY
 
@@ -1575,7 +1596,7 @@ module SAM (
     //[27:22] PACK, [21:5] lane, [4:0] rd, GA slot at the bottom
     //COAL Q, im going crazy with those qs
     (* ram_style = "distributed" *) logic [29:0]  C_Q   [0:31];
-    (* ram_style = "distributed" *) logic [511:0] C_Q_D [0:31]; //data
+    (* ram_style = "distributed" *) logic [543:0] C_Q_D [0:31]; //data
     logic [4:0] C_tQ, C_hQ;
     logic [0:0] C_Q_emp, C_Q_pop, C_Q_blk, C_Q_alarm;
     logic [0:0] hole_new, hole_lost;
@@ -1603,6 +1624,21 @@ module SAM (
         end
     end : C_CNTER
 
+    (* ram_style = "distributed" *) logic [15:0][1:0] C_poison [0:127];
+    logic  [15:0][1:0] a_poison, poison_now;
+    always_comb begin : A_POISON
+        for (int i = 0; i < 16; i++) begin
+            a_poison[i] = a[i][33:32];
+        end
+    end : A_POISON
+
+    always_ff @(posedge clk) begin : C_POISONER
+        poison_now <= C_poison[{DLY2_PACK, DLY2_slot}];
+        if (new_mem & REG_instr[2] & ~&REG_rd) begin
+            C_poison[{REG_pack, REG_slot}] <= a_poison;
+        end
+    end : C_POISONER
+
     assign C_Q_emp   = (C_tQ == C_hQ);
     assign C_Q_pop   = ~wb_tags[11][30] & ~XMUT_fin[15]   & ~C_Q_emp; //free slot check from wb_done
     assign hole_new  = ~wb_tags[0][30]  & ~XMUT_fin[4]    & ~C_Q_blk_lsr[9];
@@ -1622,7 +1658,7 @@ module SAM (
                 C_hQ <= C_hQ + 5'h1;
                 C_Q  [C_hQ] <= {C_Q_done, GA_PACK, GA_rd, GA_slot, GA_lmsk};
                 for (int i = 0; i < 16; i++) begin
-                    C_Q_D[C_hQ][32*i +: 32] <= GA_data[i];
+                    C_Q_D[C_hQ][34*i +: 34] <= {|poison_now[i] ? poison_now[i] : GA_data[i][33:32], GA_data[i][31:0]};
                 end
             end
             wb_coal <= 1'b0;
@@ -1645,8 +1681,8 @@ module SAM (
 
     //=> SHTI (Showtime) <=//
     //Showtime babyy, what a name btw
-    logic [31:0] GUCH_result [0:15];
-    logic [31:0] XMUM_result [0:15];
+    logic [33:0] GUCH_result [0:15];
+    logic [33:0] XMUM_result [0:15];
     logic [15:0] cmp_tru;
     generate
         for (lane = 0; lane < 16; lane++) begin
@@ -1665,7 +1701,8 @@ module SAM (
                 .INMODE1(one_off[9:5]), .INMODE2(INMODE2),
                 .ALUMODE3(five_off[3:0]),
 
-                .a(a[lane]), .b(b[lane]), .c(c[lane]),
+                .a(a[lane][31:0]), .b(b[lane][31:0]), .c(c[lane][31:0]),
+                .poison(XMUM_CRRY[9][lane][33:32]),
 
                 .result(GUCH_result[lane]),
                 .cmp_tru(cmp_tru[lane])
@@ -1677,7 +1714,7 @@ module SAM (
 
                 .efp_op(XMU_efp), .signed_op(XMU_signed),
                 .opcode(XMU_opcode[2:0]),
-                .a({2'b00, a[lane]}), .b(b[lane]), .c(c[lane]),
+                .a(a[lane]), .b(b[lane]), .c(c[lane]),
                 .cmp_tru(XMU_trus[lane]), .ter_cond(XMU_cond),
 
                 .result(XMUM_result[lane])

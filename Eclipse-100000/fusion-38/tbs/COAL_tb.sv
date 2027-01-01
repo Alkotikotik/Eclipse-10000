@@ -11,7 +11,7 @@ module tb;
     logic [12:0] imm13;
     logic [15:0] mem_msk;
     logic [2:0]  mem_op = 3'b111;
-    logic [31:0] mem_data [0:15];
+    logic [33:0] mem_data [0:15];
 
     logic [4:0]  mem_PACK;
     logic [5:0]  mem_rd;
@@ -32,7 +32,7 @@ module tb;
     logic [3:0]  COAL_addrlo [0:15];
     logic COAL_last;
     logic [2:0]  COAL_op;
-    logic [31:0] COAL_data [0:15];
+    logic [33:0] COAL_data [0:15];
     logic [4:0]  COAL_PACK;
     logic [5:0]  COAL_rd;
     logic [1:0]  COAL_slot;
@@ -41,7 +41,7 @@ module tb;
 
     logic [4:0]  ARNA_size = 5'd4;
     logic ARNA_awck;
-    logic [31:0] ARNA_rdata [0:15];
+    logic [33:0] ARNA_rdata [0:15];
 
     logic DC_awck, DC_miss;
     logic [4:0] DC_ms;
@@ -58,7 +58,7 @@ module tb;
 
     logic GA_vld;
     logic [15:0] GA_lmsk;
-    logic [31:0] GA_data [0:15];
+    logic [33:0] GA_data [0:15];
     logic GA_last;
     logic [5:0]  GA_row;
     logic [4:0]  GA_PACK;

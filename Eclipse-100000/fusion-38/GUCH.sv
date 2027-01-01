@@ -31,8 +31,9 @@ module GUCH (
     input logic [3:0] ALUMODE3,
 
     input logic [31:0] a, b, c,
+    input logic [1:0]  poison,
 
-    output logic [31:0] result,
+    output logic [33:0] result,
     output logic cmp_tru
 );
     //So efp32 is Eclipsing Floating (Point/Precision word-play) 32bits
@@ -1073,6 +1074,7 @@ module GUCH (
 
     logic [31:0] RND_a, RND_b;
     logic [31:0] RND_res, RND_res_ff;
+    logic [1:0]  RND_poison;
     logic RND_sign, RND_int, RND_cmp, RND_cmp_ff, RND_sat, RND_c_sign;
 
     assign RND_a = NORM3_int ? norm_res[76:45] ^ {32{norm_c_sign}} : {norm_exp[7:0], RND_mant}; //all zero on flush
@@ -1084,6 +1086,7 @@ module GUCH (
         RND_int <= NORM3_int;
         RND_sat <= NORM3_sat;
         RND_c_sign <= norm_c_sign;
+        RND_poison <= poison;
         RND_cmp_ff <= RND_cmp;
         //So that elimitates -0 whatsoever, -0 just becomes regular zero, because I hate -0. Its like complete nonsense
         //and yeah abs is self-explanatory
@@ -1126,9 +1129,13 @@ module GUCH (
     assign lo_rst = sat_01 & (RND_sign | RND_res_ff[31] | RND_res_ff[30]);
     assign hi_rst = sat_01 & RND_sign;
 
-    logic [31:0] FINALE;
+    logic  pck_ovf;
+    assign pck_ovf = RND_sat | (RND_res_ff[31] & ~RND_int & ~sat_01);
+
+    logic [33:0] FINALE;
     always_ff @(posedge clk) begin
-        FINALE <= RND_sat ? {RND_c_sign, {31{~RND_c_sign}}} : {RND_int ? RND_res_ff[31] : RND_sign, (RND_res_ff[31] & ~RND_int) ? 31'h7FFFFFFF : RND_res_ff[30:0]};
+        FINALE[33:32] <= (pck_ovf & ~|RND_poison) ? 2'b10 : RND_poison;
+        FINALE[31:0]  <= RND_sat ? {RND_c_sign, {31{~RND_c_sign}}} : {RND_int ? RND_res_ff[31] : RND_sign, (RND_res_ff[31] & ~RND_int) ? 31'h7FFFFFFF : RND_res_ff[30:0]};
         if (hi_rst) begin
             FINALE[31:30] <= 2'b00;
         end if (lo_rst) begin

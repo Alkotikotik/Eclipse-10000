@@ -7,20 +7,19 @@ module XMU_M (
 
     input logic efp_op, signed_op,
     input logic [2:0] opcode,
-    input logic [33:0] a,
-    input logic [31:0] b, c,
+    input logic [33:0] a, b, c,
 
     input logic [2:0] ter_cond,
     input logic cmp_tru,
 
-    output logic [31:0] result
+    output logic [33:0] result
 );
     //=> MINMAX <=//
     //min and max are computed in parallel, i clamp b between a and c bc
     //i think its neat. And yeah its split between 2 cycles for timing
     logic  lt_ba, gt_bc;
-    assign lt_ba = b < a[31:0];
-    assign gt_bc = b > c;
+    assign lt_ba = b[31:0] < a[31:0];
+    assign gt_bc = b[31:0] > c[31:0];
 
     logic  mix_ab, mix_bc, flip_b;
     assign mix_ab = (efp_op | signed_op) & (a[31] ^ b[31]);
@@ -37,16 +36,22 @@ module XMU_M (
     logic  rev_op;
     assign rev_op = opcode == 3'b011;
 
+    logic  minmax_psnset;
+    assign minmax_psnset = (opcode == 3'b101) & signed_op;
+
     logic MINMAX_lt_ba, MINMAX_gt_bc;
     logic MINMAX_mix_ab, MINMAX_mix_bc, MINMAX_flip_b;
+    logic MINMAX_signed;
     logic [2:0]  MINMAX_op;
-    logic [31:0] MINMAX_a, MINMAX_b, MINMAX_c;
+    logic [33:0] MINMAX_a, MINMAX_b, MINMAX_c;
     always_ff @(posedge clk) begin : MINMAX
         //nice tech btw
         {MINMAX_lt_ba, MINMAX_gt_bc} <= {lt_ba, gt_bc};
         {MINMAX_mix_ab, MINMAX_mix_bc, MINMAX_flip_b} <= {mix_ab, mix_bc, flip_b};
         MINMAX_op <= opcode;
-        MINMAX_a  <= rev_op ? bitrev : a[31:0];
+        MINMAX_signed <= signed_op;
+        MINMAX_a[33:32] <= minmax_psnset ? b[1:0] : a[33:32];
+        MINMAX_a[31:0]  <= rev_op ? bitrev : a[31:0];
         MINMAX_b  <= b;
         MINMAX_c  <= c;
     end : MINMAX
@@ -112,6 +117,21 @@ module XMU_M (
         endcase
     end : TER_EVAL
 
+    logic  mid_psnget;
+    assign mid_psnget = (MINMAX_op == 3'b101) & ~MINMAX_signed;
+
+    //first nonzero of any operand wins, for TER ra's code wins, except code
+    //001 which is poison bit
+    logic [1:0] mid_poison;
+    always_comb begin : POISON
+        unique case (MINMAX_op)
+            3'b010, 3'b011: mid_poison = MINMAX_a[33:32];
+            3'b100:  mid_poison = (ter_cond == 3'b001) ? 2'b00 : MINMAX_a[33:32];
+            3'b101:  mid_poison = mid_psnget ? 2'b00 : MINMAX_a[33:32];
+            default: mid_poison = |MINMAX_a[33:32] ? MINMAX_a[33:32] : |MINMAX_b[33:32] ? MINMAX_b[33:32] : MINMAX_c[33:32];
+        endcase
+    end : POISON
+
     logic [1:0] sel;
     always_comb begin : MUX //its a mux
         unique case (MINMAX_op)
@@ -120,17 +140,19 @@ module XMU_M (
             3'b010:  sel = 2'b11;
             3'b011:  sel = 2'b00;
             3'b100:  sel = {~ter_tru, ter_tru};
+            3'b101:  sel = {2{mid_psnget}};
             3'b111:  sel = more ? 2'b10 : (less ? 2'b00 : 2'b01); //clamp
             default: sel = 2'b00; //a on the wrong opcode but it shouldn't matter
         endcase
     end : MUX
 
-    logic [1:0]  MID_sel;
+    logic [1:0]  MID_sel, MID_poison;
     logic [5:0]  MID_cnt;
-    logic [31:0] MID_a, MID_b, MID_c;
+    logic [33:0] MID_a, MID_b, MID_c;
     always_ff @(posedge clk) begin : MID_CRRY
         MID_sel <= sel;
-        MID_cnt <= cnt_L2;
+        MID_cnt <= mid_psnget ? {4'h0, MINMAX_a[33:32]} : cnt_L2;
+        MID_poison <= mid_poison;
         MID_a   <= MINMAX_a;
         MID_b   <= MINMAX_b;
         MID_c   <= MINMAX_c;
@@ -143,7 +165,10 @@ module XMU_M (
             2'b00: result = MID_a;
             2'b01: result = MID_b;
             2'b10: result = MID_c;
-            2'b11: result = {26'b0, MID_cnt};
+            2'b11: result = {28'b0, MID_cnt};
         endcase
+        if (|MID_poison) begin
+            result[33:32] = MID_poison;
+        end
     end : END
 endmodule

@@ -8,7 +8,7 @@ module XMU_T(
     //XMU-T utilizes 598LUTs, 818FFs and 3 DSPs as well as meets 300MHz criteria at total of 17pipeline stages.
     input logic clk,
 
-    input logic [31:0] a, //yup just a
+    input logic [33:0] a, //yup just a
     input logic [3:0]  opcode,
     input logic [7:0]  sh_base,
     input logic [6:0]  kurv_thr,
@@ -23,7 +23,7 @@ module XMU_T(
     output logic [9:0]  rom_addr,
     input  logic [71:0] rom_data,
 
-    output logic [31:0] result
+    output logic [33:0] result
 );
     //So I wrote a minimax script that generates .mem data that i will put
     //into my BRAM ROM and XMU_T is gonna read its transcendentals from it.
@@ -66,6 +66,7 @@ module XMU_T(
     assign kurv_over = $signed(sexp) >= $signed(kurv_thr);
 
     logic [6:0] DECO_sexp;
+    logic [1:0] DECO_poison;
     (* extract_reset = "no" *) logic [5:0] sh_amt;
     logic [24:0] mant;
     logic [3:0] DECO_opcode;
@@ -73,12 +74,13 @@ module XMU_T(
     //always helps
     (* shreg_extract = "no" *) logic zero, arctan1, exp_V, neg, cos, massive, clamp_hi, clamp_lo, negt, sh_sat, arctan_p2;
     logic  COMB_sgn, COMB_lb_sat;
-    logic  [1:0]  COMB_spec;
+    logic  [1:0]  COMB_spec, COMB_poison;
     logic  [5:0]  COMB_lb_sh;
     logic  [24:0] COMB_lb_mant;
     always_ff @(posedge clk) begin : DECO_DECO
         DECO_opcode <= arctan_loop ? 4'b0101 : opcode;
         DECO_sexp   <= sexp;
+        DECO_poison <= a[33:32];
         //mux everything mu-ha-ha-ha
         mant        <= arctan_loop ? COMB_lb_mant : {rsq_sqrt_op ? a[24] : 1'b1, a[23:0]};
         sh_amt      <= arctan_loop ? COMB_lb_sh : direct_op ? (rsq_sqrt_op ? 6'd24 : 6'd23) : sh_diff[5:0]; //shift by exp(saturate)
@@ -131,7 +133,7 @@ module XMU_T(
     //with NaNs.
     logic  [7:0] oexp; //output exp
     logic  [1:0] spec;
-    logic  sgn, oexp_sub;
+    logic  sgn, oexp_sub, alig0_bad;
     always_comb begin : ALIG0_OEXP
         unique case (DECO_opcode)
             //rsq: out exp is -(exp>>>1), back end subtracts it
@@ -141,6 +143,7 @@ module XMU_T(
                 spec = (zero | neg) ? 2'b10 : 2'b00;
                 sgn  = 1'b0;
                 oexp_sub = 1'b1;
+                alig0_bad = zero | neg;
             end
             //rcp: out exp is -exp, back end subtracts it
             4'b0001: begin
@@ -148,6 +151,7 @@ module XMU_T(
                 spec = zero ? 2'b10 : 2'b00;
                 sgn  = neg;
                 oexp_sub = 1'b1;
+                alig0_bad = zero;
             end
             //log2: exp is the integer part, added in fixed point
             4'b0010: begin
@@ -155,6 +159,7 @@ module XMU_T(
                 spec = (zero | neg) ? 2'b10 : 2'b00;
                 sgn  = zero  | neg;
                 oexp_sub = 1'b0;
+                alig0_bad = zero | neg;
             end
             //exp2: n comes from the window later overflow = max, underflow = 0
             4'b0011: begin
@@ -162,6 +167,7 @@ module XMU_T(
                 spec = exp_V ? {~neg, neg} : 2'b00;
                 sgn  = 1'b0;
                 oexp_sub = 1'b0;
+                alig0_bad = 1'b0;
             end
             //arctan: table is x8 so -3 the exp if its 1 tho, result is 1/8,
             //otherwise its super inaccurate bc no cubic can represent such big
@@ -171,6 +177,7 @@ module XMU_T(
                 spec = arctan1 ? 2'b11 : 2'b00;
                 sgn  = neg;
                 oexp_sub = 1'b0;
+                alig0_bad = 1'b0;
             end
             //sqrt: out exp is +(exp>>>1)
             4'b0110: begin
@@ -178,6 +185,7 @@ module XMU_T(
                 spec = (zero | neg) ? 2'b01 : 2'b00;
                 sgn  = 1'b0;
                 oexp_sub = 1'b0;
+                alig0_bad = neg & ~zero;
             end
             //KURV: offset from config
             4'b0111: begin
@@ -185,6 +193,7 @@ module XMU_T(
                 spec = 2'b00;
                 sgn  = 1'b0;
                 oexp_sub = 1'b0;
+                alig0_bad = 1'b0;
             end
             //sin, cos and fract: table output is already good
             default: begin
@@ -192,19 +201,21 @@ module XMU_T(
                 oexp_sub = 1'b0;
                 spec = 2'b00;
                 sgn  = 1'b0;
+                alig0_bad = 1'b0;
             end
         endcase
     end : ALIG0_OEXP
 
     logic [7:0] ALIG0_oexp;
     logic [2:0] ALIG0_prefix;
-    logic [1:0] ALIG0_sh_hi, ALIG0_spec;
+    logic [1:0] ALIG0_sh_hi, ALIG0_spec, ALIG0_poison;
     logic [11:0] ALIG0_flags;
     always_ff @(posedge clk) begin : ALIG0_CRRY
         //CRRY everything
         ALIG0_sh_hi <= sh_amt[5:4];
         ALIG0_oexp <= oexp;
         ALIG0_spec <= spec;
+        ALIG0_poison <= (alig0_bad & ~|DECO_poison) ? 2'b01 : DECO_poison;
         ALIG0_prefix <= prefix;
         ALIG0_flags <= {sh_sat, negt & ~massive, cos, clamp_hi, clamp_lo, DECO_opcode[2:0] == 3'b100, DECO_opcode == 4'b0011,
                         arctan_p2, DECO_opcode == 4'b0010, DECO_opcode == 4'b1110, oexp_sub, sgn};
@@ -227,11 +238,12 @@ module XMU_T(
 
     logic [7:0] ALIG1_oexp;
     logic [2:0] ALIG1_prefix;
-    logic [1:0] ALIG1_spec;
+    logic [1:0] ALIG1_spec, ALIG1_poison;
     logic [11:0] ALIG1_flags;
     always_ff @(posedge clk) begin : ALIG1_CRRY
         ALIG1_oexp <= ALIG0_oexp;
         ALIG1_spec <= ALIG0_spec;
+        ALIG1_poison <= ALIG0_poison;
         ALIG1_prefix <= ALIG0_prefix;
         ALIG1_flags <= ALIG0_flags;
     end : ALIG1_CRRY
@@ -247,11 +259,12 @@ module XMU_T(
 
     logic [7:0] STCY_oexp;
     logic [2:0] STCY_prefix;
-    logic [1:0] STCY_spec;
+    logic [1:0] STCY_spec, STCY_poison;
     logic [8:0] STCY_flags;
     always_ff @(posedge clk) begin : STCY_CRRY
         STCY_oexp <= ALIG1_oexp;
         STCY_spec <= ALIG1_spec;
+        STCY_poison <= ALIG1_poison;
         STCY_prefix <= ALIG1_prefix;
         STCY_flags <= ALIG1_flags[8:0];
     end : STCY_CRRY
@@ -280,12 +293,13 @@ module XMU_T(
     end : ADDR_ADDR
 
     logic [7:0] ADDR_oexp;
-    logic [1:0] ADDR_spec;
+    logic [1:0] ADDR_spec, ADDR_poison;
     logic [4:0] ADDR_flags;
     logic [3:0] ADDR_dsign;
     always_ff @(posedge clk) begin : ADDR_CRRY
         ADDR_oexp  <= STCY_flags[5] ? {STCY_canddr[33], STCY_canddr[33:27]} : STCY_oexp;
         ADDR_spec  <= STCY_spec;
+        ADDR_poison <= STCY_poison;
         ADDR_flags <= {STCY_flags[4:1], STCY_flags[6] ? STCY_canddr[28] : STCY_flags[0]};
         //Since signs are omitted on the actual ROM i have to figure them out
         //from here. They are just signs of derivatives of function which ofc
@@ -387,13 +401,14 @@ module XMU_T(
     logic [26:0] LKUP0_fract;
     logic [7:0]  LKUP0_oexp;
     logic [4:0]  LKUP0_flags;
-    logic [1:0]  LKUP0_spec;
+    logic [1:0]  LKUP0_spec, LKUP0_poison;
     logic [17:0] LKUP0_seg_pos;
     logic [3:0]  LKUP0_dsign;
     always_ff @(posedge clk) begin : LKUP0_CRRY
         LKUP0_fract   <= ADDR_fract;
         LKUP0_oexp    <= ADDR_oexp;
         LKUP0_spec    <= ADDR_spec;
+        LKUP0_poison  <= ADDR_poison;
         LKUP0_flags   <= ADDR_flags;
         LKUP0_seg_pos <= ADDR_seg_pos[17:0];
         LKUP0_dsign   <= ADDR_dsign;
@@ -420,13 +435,14 @@ module XMU_T(
     logic [26:0] LKUP1_fract;
     logic [7:0]  LKUP1_oexp;
     logic [4:0]  LKUP1_flags;
-    logic [1:0]  LKUP1_spec;
+    logic [1:0]  LKUP1_spec, LKUP1_poison;
     logic [17:0] LKUP1_seg_pos;
     logic [3:0]  LKUP1_dsign;
     always_ff @(posedge clk) begin : LKUP1_CRRY
         LKUP1_fract   <= LKUP0_fract;
         LKUP1_oexp    <= LKUP0_oexp;
         LKUP1_spec    <= LKUP0_spec;
+        LKUP1_poison  <= LKUP0_poison;
         LKUP1_flags   <= LKUP0_flags;
         LKUP1_seg_pos <= LKUP0_seg_pos;
         LKUP1_dsign   <= LKUP0_dsign;
@@ -444,7 +460,7 @@ module XMU_T(
     //Now we are talking, compute the cubic in Herner or whatever form
     logic [7:0]  COMP0_oexp, COMP2_oexp;
     logic [4:0]  COMP0_flags, COMP1_flags, COMP2_flags;
-    logic [1:0]  COMP0_spec;
+    logic [1:0]  COMP0_spec, COMP0_poison;
     logic [30:0] COMP0_d0, COMP1_d0;
     logic [13:0] COMP0_d2;
     logic [2:0]  COMP0_dsign, COMP1_dsign, COMP2_dsign;
@@ -555,6 +571,7 @@ module XMU_T(
     always_ff @(posedge clk) begin : COMP0_CRRY
         COMP0_oexp   <= LKUP1_oexp;
         COMP0_spec   <= LKUP1_spec;
+        COMP0_poison <= LKUP1_poison;
         COMP0_flags  <= LKUP1_flags;
         COMP0_d0     <= LKUP1_flags[2] ? {1'b0, LKUP1_fract, 3'b0} : rom_data[71:41];
         COMP0_d2     <= rom_data[17:4];
@@ -652,10 +669,11 @@ module XMU_T(
     );
 
     logic [7:0]  COMP1_oexp;
-    logic [1:0]  COMP1_spec;
+    logic [1:0]  COMP1_spec, COMP1_poison;
     always_ff @(posedge clk) begin : COMP1_CRRY
         COMP1_oexp   <= COMP0_oexp;
         COMP1_spec   <= COMP0_spec;
+        COMP1_poison <= COMP0_poison;
         COMP1_flags  <= COMP0_flags;
         COMP1_d0     <= COMP0_d0;
         COMP1_dsign  <= COMP0_dsign;
@@ -664,10 +682,11 @@ module XMU_T(
 
     //=> COMP2 (Compute 2) <=//
     //waiting on dsps, just crry
-    logic [1:0]  COMP2_spec;
+    logic [1:0]  COMP2_spec, COMP2_poison;
     always_ff @(posedge clk) begin : COMP2_CRRY
         COMP2_oexp   <= COMP1_oexp;
         COMP2_spec   <= COMP1_spec;
+        COMP2_poison <= COMP1_poison;
         COMP2_flags  <= COMP1_flags;
         COMP2_dsign  <= COMP1_dsign;
     end : COMP2_CRRY
@@ -675,10 +694,11 @@ module XMU_T(
     //=> COMP3 (Compute 3) <=//
     logic [7:0]  COMP3_oexp;
     logic [4:0]  COMP3_flags;
-    logic [1:0]  COMP3_spec;
+    logic [1:0]  COMP3_spec, COMP3_poison;
     always_ff @(posedge clk) begin : COMP3_CRRY
         COMP3_oexp  <= COMP2_oexp;
         COMP3_spec  <= COMP2_spec;
+        COMP3_poison <= COMP2_poison;
         COMP3_flags <= COMP2_flags;
     end : COMP3_CRRY
 
@@ -687,10 +707,11 @@ module XMU_T(
     //you do at 300MHz.
     logic [7:0]  COMP4_oexp;
     logic [4:0]  COMP4_flags;
-    logic [1:0]  COMP4_spec;
+    logic [1:0]  COMP4_spec, COMP4_poison;
     always_ff @(posedge clk) begin : COMP4_CRRY
         COMP4_oexp  <= COMP3_oexp;
         COMP4_spec  <= COMP3_spec;
+        COMP4_poison <= COMP3_poison;
         COMP4_flags <= COMP3_flags;
     end : COMP4_CRRY
 
@@ -738,6 +759,7 @@ module XMU_T(
     always_ff @(posedge clk) begin : COMB_CRRY
         COMB_sgn  <= COMP4_flags[0] | (COMP4_flags[3] & COMP4_oexp[7]);
         COMB_spec <= COMP4_spec;
+        COMB_poison <= COMP4_poison;
         COMB_lb_mant <= cubic_p[47:23];
         COMB_lb_sh   <= COMP4_oexp[5:0] + 6'd23;
         COMB_lb_sat  <= COMP4_oexp[6:0] > 7'd40;
@@ -774,10 +796,11 @@ module XMU_T(
     end : NRM0_REG
 
     logic  NRM0_sgn;
-    logic  [1:0] NRM0_spec;
+    logic  [1:0] NRM0_spec, NRM0_poison;
     always_ff @(posedge clk) begin : NRM0_CRRY
         NRM0_sgn  <= COMB_sgn;
         NRM0_spec <= COMB_spec;
+        NRM0_poison <= COMB_poison;
     end : NRM0_CRRY
 
     //=> NRM1 (Normalize 1) <=//
@@ -817,10 +840,11 @@ module XMU_T(
     end : NRM1_REG
 
     logic  NRM1_sgn;
-    logic  [1:0] NRM1_spec;
+    logic  [1:0] NRM1_spec, NRM1_poison;
     always_ff @(posedge clk) begin : NRM1_CRRY
         NRM1_sgn  <= NRM0_sgn;
         NRM1_spec <= NRM0_spec;
+        NRM1_poison <= NRM0_poison;
     end : NRM1_CRRY
 
     //=> NRM2 (Normalize 2) <=//
@@ -865,6 +889,7 @@ module XMU_T(
     //specials have the highest priority(spec)
     logic  [6:0]  NRM2_field;
     logic  [23:0] NRM2_mant;
+    logic  [1:0]  NRM2_poison;
     logic  NRM2_up, NRM2_sat, NRM2_1over8, NRM2_zero, NRM2_sgn, NRM2_ovf_top, NRM2_ovf_inc, NRM2_ovf_ones;
     always_ff @(posedge clk) begin : NRM2_REG
         NRM2_field    <= NRM1_exp[6:0] - {5'b0, NRM2_shamt};
@@ -877,6 +902,7 @@ module XMU_T(
         NRM2_zero     <= NRM1_spec == 2'b01 | (NRM2_none & (~NRM2_hid | NRM2_flush));
         NRM2_1over8   <= NRM1_spec == 2'b11; //looks like lover 8 lmao
         NRM2_sgn      <= NRM1_sgn;
+        NRM2_poison   <= NRM1_poison;
     end : NRM2_REG
 
     //=> RND (Round) <=//
@@ -887,11 +913,14 @@ module XMU_T(
     logic  rnd_sat;
     assign rnd_sat = NRM2_sat | (NRM2_ovf_top & NRM2_ovf_inc & NRM2_ovf_ones);
 
-    logic  [31:0] RND_res;
+    logic  [33:0] RND_res;
     always_ff @(posedge clk) begin : RND_RND
         RND_res[31] <= NRM2_sgn & ~NRM2_zero;
-        if (rnd_sat) RND_res[30:0] <= 31'h7FFFFFFF;
-        else         RND_res[30:0] <= rnd_word + {30'b0, NRM2_up};
+        if (rnd_sat) begin
+            {RND_res[33:32], RND_res[30:0]} <= {|NRM2_poison ? NRM2_poison : 2'b10, 31'h7FFFFFFF};
+        end else begin
+            {RND_res[33:32], RND_res[30:0]} <= {NRM2_poison, rnd_word + {30'b0, NRM2_up}};
+        end
     end : RND_RND
     assign result = RND_res;
 

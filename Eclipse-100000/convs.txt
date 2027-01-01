@@ -4,10 +4,6 @@ Alright so after writing a bunch of sv rtl i think its finally time i settle on 
 STAGE_signal is a ff belonging to a stage, meaning written in a stage and usually read in a stage + 1
 stage_signal is an combinational signal belonging to a stage
 
-MODULE_signal is an output ff going out of module
-module_signal is an output comb signal going out of module
-Next module has the exact same name on its inputs, so its clear whether its input or output based on which module you are in right now
-
 isSTAGE_valid is purely for valid stages signals, usually for stalling
 
 Keyword table
@@ -25,8 +21,10 @@ I think its time i should be starting to use localparams, if i ever do end up do
 Alignment
 I usually align my code, but i don't think it should be a convention, what should be is a [0:0] can be used to align signal declarations.
 
-2. Always blocks
+2. Always blocks & others
 Important always blocks should be named using ALL_CAPITAL. So they can be easily viewed in a nice table using nvim or whatever else.
+
+Ill always write ifs and elses with begin and end even if they are one liner only
 
 3. Stages
 Stages are really important, they must have a
@@ -39,5 +37,12 @@ But only rarely
 4. Modules
 Module names must be in CAPITAL case and no more than 5 letters.
 
-5. Comments
+MODULE_STAGE_signal is an output ff going out of module out of stage stage
+module_stage_signal is an output comb signal going out of module out of stage sage
+Next module has the exact same name on its inputs, so its clear whether its input or output based on which module you are in right now, and MODULE_STAGE makes it clear which stage and module is it from, i had to think about this one for a little while bc it makes name too long, but i think its a worthy tradeoff.
+
+5. rst and clk
+rst is always just pure "rst_n" without anything else, clk mostly is too, apart from some clock crossing modules, such as EMI
+
+6. Comments
 I write whatever the fuck i want there

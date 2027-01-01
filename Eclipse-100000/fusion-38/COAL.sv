@@ -37,7 +37,7 @@ module COAL (
     //  10: UC
     //  11: PCIe
     input logic [2:0]  mem_op,
-    input logic [31:0] mem_data [0:15], //for stores
+    input logic [33:0] mem_data [0:15], //for stores
 
     input logic [4:0]  mem_PACK,
     input logic [5:0]  mem_rd,
@@ -57,7 +57,7 @@ module COAL (
     output logic [0:0]  COAL_vld,
     output logic [15:0] COAL_lmsk, //lane mask
     output logic [15:0] COAL_we,
-    output logic [31:0] COAL_data   [0:15], //through Q too
+    output logic [33:0] COAL_data   [0:15], //through Q too
     output logic [3:0]  COAL_addrlo [0:15],
     output logic [0:0]  COAL_last, //GEN_done sequential
     output logic [2:0]  COAL_op,  //through Q
@@ -69,7 +69,7 @@ module COAL (
     //to guess what
     input logic [0:0]  ARNA_awck,
     input logic [4:0]  ARNA_size,
-    input logic [31:0] ARNA_rdata [0:15],
+    input logic [33:0] ARNA_rdata [0:15],
 
     //from something maybe, hopefully
     output logic [25:0] SCAGA0_line,
@@ -88,7 +88,7 @@ module COAL (
     //final outputs to the SAM
     output logic [0:0]  GA_vld,
     output logic [15:0] GA_lmsk,
-    output logic [31:0] GA_data [0:15],
+    output logic [33:0] GA_data [0:15],
     output logic [0:0]  GA_last,
     output logic [5:0]  GA_row,
     output logic [4:0]  GA_PACK,
@@ -113,7 +113,7 @@ module COAL (
     logic ADDR_new;
     logic [15:0] ADDR_msk;
     logic [17:0] ADDR_tag;
-    logic [15:0][31:0] ADDR_data;
+    logic [15:0][33:0] ADDR_data;
     always_ff @(posedge clk) begin : ADDR_CRRY
         ADDR_new <= new_mem;
         ADDR_msk <= mem_msk;
@@ -135,7 +135,7 @@ module COAL (
     (* ram_style = "distributed" *) logic [63:0]  Q_Q_lo   [0:31];
     (* ram_style = "distributed" *) logic [15:0]  Q_Q_msk  [0:31];
     (* ram_style = "distributed" *) logic [17:0]  Q_Q_tag  [0:31];
-    (* ram_style = "distributed" *) logic [511:0] Q_Q_data [0:31];
+    (* ram_style = "distributed" *) logic [543:0] Q_Q_data [0:31];
     (* ram_style = "distributed" *) logic [23:0]  Q_Q_bump [0:31];
 
     logic  Q_emp, Q_pop, Q_free;
@@ -467,9 +467,9 @@ module COAL (
     logic [17:0] SCAGA0_tag;
     logic [5:0]  SCAGA0_row;
     logic [3:0]  SCAGA0_addrlo [0:15];
-    logic [31:0] SCAGA0_data   [0:15];
+    logic [33:0] SCAGA0_data   [0:15];
     logic [4:0]  SCAGA0_idx, st_idx;
-    logic [15:0][31:0] st_data;
+    logic [15:0][33:0] st_data;
     assign st_idx  = SCAGA_wait ? SCAGA0_idx : CMP1_idx;
     assign st_data = Q_Q_data[st_idx];
     always_ff @(posedge clk) begin : SCAGA0_CRRY
@@ -498,7 +498,7 @@ module COAL (
     always_ff @(posedge clk) begin : SCAGA0_IN
         if (DLY1_vld | SCAGA_wait | SCAGA0_take) begin
             for (int i = 0; i < 16; i++) begin
-                SCAGA0_data[i] <= DLY1_vld ? (DLY1_isDC ? DC_out[i] : ARNA_rdata[i]) : st_data[{i[1:0], i[3:2]}];
+                SCAGA0_data[i] <= DLY1_vld ? (DLY1_isDC ? {2'b00, DC_out[i]} : ARNA_rdata[i]) : st_data[{i[1:0], i[3:2]}];
             end
         end
     end : SCAGA0_IN
@@ -509,8 +509,8 @@ module COAL (
     //Can i complain a lil bit, vivado runs take so freaking long and take up
     //so much run, obv i run them in parallel and stuff but still, it kills
     //whole workflow man
-    logic [31:0] SCAGA_mid  [0:15];
-    logic [31:0] SCAGA_out  [0:15];
+    logic [33:0] SCAGA_mid  [0:15];
+    logic [33:0] SCAGA_out  [0:15];
     logic [1:0]  SCAGA_src0 [0:15];
     logic [1:0]  SCAGA_src1 [0:15];
     always_comb begin : SCAGA
@@ -598,10 +598,12 @@ module COAL (
     end : X4_FF
 
     logic [5:0] COAL_row;
+    logic [15:0] SCAGA1_bad;
     always_ff @(posedge clk) begin : SCAGA1_CRRY
         if (SCAGA1_take) begin
             cyc_line  <= SCAGA0_line;
-            COAL_lmsk <= SCAGA0_lmsk & ~bad_arna; //can't stress more how much i love hardware tricks
+            SCAGA1_bad <= bad_arna;
+            COAL_lmsk <= SCAGA0_lmsk; //can't stress more how much i love hardware tricks
             COAL_last <= SCAGA0_last;
             COAL_row  <= SCAGA0_row;
             {COAL_memsz, COAL_op, COAL_PACK, COAL_rd, COAL_slot} <= SCAGA0_tag;
@@ -626,7 +628,7 @@ module COAL (
         end
     end : DLY0_RST
 
-    logic [15:0] DLY0_lmsk;
+    logic [15:0] DLY0_lmsk, DLY0_bad;
     logic [21:0] DLY0_tag;
     logic [15:0][3:0] DLY0_src;
     logic [0:0]  DLY0_isDC, DLY0_end;
@@ -634,6 +636,7 @@ module COAL (
         //RPLY_vld is one when replayed value gets into DC read again. And
         //when it does it, we move it back to here
         DLY0_lmsk <= SCAGA1_rply ? RPLY[SCAGA1_slot][101:86] : COAL_lmsk;
+        DLY0_bad  <= {16{~SCAGA1_rply}} & SCAGA1_bad;
         DLY0_tag  <= (SCAGA1_rply ? RPLY[SCAGA1_slot][21:0] : {COAL_memsz, COAL_row, COAL_last, COAL_PACK, COAL_rd, COAL_slot}) | {18'h0, SCAGA1_beat, 2'h0};
         for (int i = 0; i < 16; i++) begin
             DLY0_src[i] <= SCAGA1_rply ? RPLY[SCAGA1_slot][4*i + 22 +: 4] | {2'h0, SCAGA1_beat} : COAL_op[0] ? COAL_addrlo[i] | {2'h0, SCAGA1_beat} : 4'(i);
@@ -674,13 +677,14 @@ module COAL (
         end
     end : GA_PICK
 
-    logic [15:0] DLY1_lmsk;
+    logic [15:0] DLY1_lmsk, DLY1_bad;
     logic [19:0] DLY1_tag;
     logic [0:0]  DLY1_isDC;
     logic [1:0]  DLY1_src0 [0:15];
     logic [1:0]  DLY1_src1 [0:15];
     always_ff @(posedge clk) begin : DLY1_CRRY
         DLY1_lmsk <= DLY0_lmsk;
+        DLY1_bad  <= DLY0_bad;
         DLY1_tag  <= {DLY0_tag[19:14], DLY0_tag[13] & DLY0_end, DLY0_tag[12:0]};
         DLY1_isDC <= DLY0_isDC;
         for (int i = 0; i < 16; i++) begin
@@ -708,10 +712,11 @@ module COAL (
         end
     end : DLY2_RST
 
-    logic [15:0] DLY2_lmsk;
+    logic [15:0] DLY2_lmsk, DLY2_bad;
     logic [19:0] DLY2_tag;
     always_ff @(posedge clk) begin : DLY2_CRRY
         DLY2_lmsk <= DLY1_lmsk;
+        DLY2_bad  <= DLY1_bad;
         DLY2_tag  <= DLY1_tag;
     end : DLY2_CRRY
 
@@ -732,7 +737,7 @@ module COAL (
         GA_lmsk <= DLY2_lmsk;
         {GA_row, GA_last, GA_PACK, GA_rd, GA_slot} <= DLY2_tag;
         for (int i = 0; i < 16; i++) begin
-            GA_data[i] <= SCAGA_out[i];
+            GA_data[i] <= SCAGA_out[i] | {{2{DLY2_bad[i]}}, 32'h0};
         end
     end : GA_CRRY
 endmodule
