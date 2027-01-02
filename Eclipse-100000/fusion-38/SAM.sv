@@ -91,14 +91,14 @@ module SAM (
         if (!rst_n) begin
             SAM_chillin <= 1'b0;
         end else begin
-            SAM_chillin <= ~|PACKs_busy & ~|LCH_hot & ~new_lch;
+            SAM_chillin <= ~|PACKs_busy & ~LCH_vld & ~new_lch;
         end
     end : CHILLIN_CHECK
 
     //Each GUCH(or XMUs) gets its own set of regs, 48 32bit regs to be precise.
     //They stored accross 3 banks of 16 registers
     //RF - register file
-    logic [8:0]  RF_raddr [0:2];
+    (* keep = "true" *) logic [8:0] RF_raddr [0:1][0:2];
     logic [8:0]  RF_waddr [0:2];
     logic [0:0]  RF_we    [0:2]; //holy moly its legal
     logic [15:0] RF_wmsk;
@@ -114,7 +114,7 @@ module SAM (
                     if (RF_we[bank] & RF_wmsk[lane]) begin
                         RF[RF_waddr[bank]]  <= RF_wdata[lane][bank];
                     end
-                    PACK_regs [lane][bank]  <= RF[RF_raddr[bank]]; //thats for registered read btw
+                    PACK_regs [lane][bank]  <= RF[RF_raddr[lane / 8][bank]]; //thats for registered read btw
                     PACK_rdata[lane][bank]  <= PACK_regs[lane][bank];
                 end : W_R
             end : BANK
@@ -160,13 +160,12 @@ module SAM (
     logic [1:0]  ISS_hold;
     logic [0:0]  ISS_free;
     logic [31:0] ISS_hot;
-    logic [0:0]  cf_res, cf_wr, cf_end;
+    logic [0:0]  cf_res, cf_end;
     logic [22:0] cf_pc;
-    logic [31:0] RSV_pcw, RSV_stw;
-    logic [0:0]  RSV_end;
-    logic [22:0] RSV_pc;
+    logic [31:0] JMP_pcw, JMP_stw;
+    logic [0:0]  JMP_end;
+    logic [22:0] JMP_pc;
     logic [15:0] cnt_sel, cnt_on, cnt_aft;
-    logic [0:0]  cnt_jmp;
 
     //just a big mux on operands, every flag i could possibly need(for now)
     logic [5:0] instr_rd,  instr_ra, instr_rb, instr_rc;
@@ -278,8 +277,9 @@ module SAM (
     assign instr_rb = rb_used  ? IC_instr[16:11] : 6'd63;
     assign instr_rc = rc_is_ra ? IC_instr[22:17] : rc_is_rd ? IC_instr[28:23] : rc_used ? IC_instr[10:5] : 6'd63;
 
-    logic [5:0]  PACK_lch;
+    logic [4:0]  PACK_lch;
     logic [31:0] LCH_hot, LCH_free;
+    logic [0:0]  LCH_vld;
     logic [22:0] LCH_PC;
     logic [31:0] LCH_ln;
     logic [15:0] LCH_mask;
@@ -294,13 +294,14 @@ module SAM (
 
     assign lch_awck = |LCH_free;
     always_comb begin : LCH_ENC
-        PACK_lch = 6'h3F;
+        PACK_lch = 5'h1F;
         for (int k = 0; k < 32; k++) begin
-            PACK_lch = PACK_lch & (LCH_hot[k] ? 6'(k) : 6'h3F);
+            PACK_lch = PACK_lch & (LCH_hot[k] ? 5'(k) : 5'h1F);
         end
     end : LCH_ENC always_ff @(posedge clk or negedge rst_n) begin : LCH_DEC
         if (!rst_n) begin
             LCH_hot <= 32'h0;
+            LCH_vld <= 1'b0;
         end else begin
             //this is the same thing as i do for winner, and i realized that
             //i haven't explain it. So, instead of 5bit compare each time
@@ -309,6 +310,7 @@ module SAM (
             //It works. Kinda hard to explain, main purpose is reduce fanout
             //and save luts(this one saves 900 holy shit).
             LCH_hot <= LCH_free & (~LCH_free + 32'h1);
+            LCH_vld <= lch_awck;
         end
     end : LCH_DEC
 
@@ -387,9 +389,7 @@ module SAM (
         end else begin
             PICK_hot <= picked;
             PICK_vld <= |hngry;
-            if (|hngry) begin
-                avai_hi <= |msked_hun ? ((msked_hun | sum_msk) ^ picked) : ((hngry | sum_hun) ^ picked);
-            end
+            avai_hi  <= |msked_hun ? ((msked_hun | sum_msk) ^ picked) : ((hngry | sum_hun) ^ picked);
         end
     end : PICK_REG
 
@@ -451,7 +451,7 @@ module SAM (
 
             //Only slot 63 discards, ~&[5:4] trick doesn't work bc of uniforms.
             needs_slot  [FILL_pack] <= ~&FILL_rd;
-            PACKs_isXMUT[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (~FILL_instr[4] | (FILL_instr[3] & ~FILL_instr[1]));
+            PACKs_isXMUT[FILL_pack] <= FILL_isXMUT;
             PACKs_isATAN[FILL_pack] <= (FILL_instr[31:29] == 3'b010) & (FILL_instr[4:1] == 4'b0101);
             PACKs_isCF  [FILL_pack] <= FILL_instr[31:29] == 3'b101;
             PACKs_isMEM [FILL_pack] <= FILL_isMEM;
@@ -463,8 +463,8 @@ module SAM (
             if (LCH_hot  [k]) begin
                 PACKs_PCs[k] <= LCH_PC;
             end
-            if (RSV_pcw  [k]) begin
-                PACKs_PCs[k] <= RSV_pc;
+            if (JMP_pcw  [k]) begin
+                PACKs_PCs[k] <= JMP_pc;
             end
         end
     end : FILLER
@@ -487,7 +487,7 @@ module SAM (
     logic  [19:0] XMUT_rsv;
     logic  [19:0] WB_blkout;
     logic  [31:0] PACKs_blkout;
-    logic  [31:0] PACKs_rdy, rdy_nxt, rdy_fill, blkout_nxt;
+    logic  [31:0] PACKs_rdy, rdy_nxt, blkout_nxt;
     logic  [3:0]  rdy_used [0:31];
     logic  [1:0]  free_slot [0:31];
     assign iss_win = PREISS_winner & {32{ISS_free}};
@@ -605,8 +605,8 @@ module SAM (
     end : ISSUER
 
     always_ff @(posedge clk) begin : MSK_WR
-        if (~&PACK_lch) begin
-            PACKs_msks[PACK_lch[4:0]] <= LCH_mask;
+        if (LCH_vld) begin
+            PACKs_msks[PACK_lch] <= LCH_mask;
         end
     end : MSK_WR
 
@@ -614,8 +614,8 @@ module SAM (
         LCH_PC  <= PC_lch;
         LCH_ln  <= ln;
         LCH_mask <= lch_msk;
-        if (~&PACK_lch) begin
-            PACKs_lns[PACK_lch[4:0]] <= LCH_ln;
+        if (LCH_vld) begin
+            PACKs_lns[PACK_lch] <= LCH_ln;
         end
     end : LAUNCHER
 
@@ -653,8 +653,8 @@ module SAM (
                     PACKs_sts[k] <= WAITING;
                 end else if (LCH_hot[k]) begin
                     PACKs_sts[k] <= HUNGRY;
-                end else if (RSV_stw[k]) begin
-                    PACKs_sts[k] <= RSV_end ? FREE : HUNGRY;
+                end else if (JMP_stw[k]) begin
+                    PACKs_sts[k] <= JMP_end ? FREE : HUNGRY;
                 end
             end
         end
@@ -789,13 +789,9 @@ module SAM (
     assign vanquished_c = ~&ISS_c_bank & (ISS_c_bank != ISS_a_bank) & (ISS_c_bank != ISS_b_bank);
 
     always_comb begin : VANQ
-        for (int i = 0; i < 3; i++) begin
-            if (vanquished_b & (ISS_b_bank == 2'(i))) begin
-                RF_raddr[i] = {PACK_ISS, ISS_b[3:0]};
-            end else if (vanquished_c & (ISS_c_bank == 2'(i))) begin
-                RF_raddr[i] = {PACK_ISS, ISS_c[3:0]};
-            end else begin
-                RF_raddr[i] = {PACK_ISS, ISS_a[3:0]};
+        for (int j = 0; j < 2; j++) begin
+            for (int i = 0; i < 3; i++) begin
+                RF_raddr[j][i] = {PACK_ISS, (ISS_a_bank == 2'(i)) ? ISS_a[3:0] : (ISS_b_bank == 2'(i)) ? ISS_b[3:0] : ISS_c[3:0]};
             end
         end
     end : VANQ
@@ -912,24 +908,47 @@ module SAM (
             cnt_aft[i] = INIT_msk[i] & (cnt_sel[i] ? INIT_instr[24] & ~|INIT_cnt[i][5:2] & (INIT_instr[23] ? ~&INIT_cnt[i][1:0] : ~INIT_cnt[i][1]) : (INIT_cnt[i] == 6'h0));
         end
     end : CNT_SELECT
-    assign cnt_jmp = ~|cnt_aft;
 
     assign cf_res = INIT_fire & (INIT_instr[31:29] == 3'b101);
     assign cf_end = cf_res & (INIT_instr[28:26] == 3'b011);
-    assign cf_wr  = cf_res & (INIT_instr[28] ? cnt_jmp : ~&INIT_instr[27:26]);
     assign cf_pc  = (INIT_instr[28:26] == 3'b010) ? INIT_ret : INIT_instr[22:0];
 
-    always_ff @(posedge clk or negedge rst_n) begin : RSV_CRRY
-        if (!rst_n) begin
-            RSV_pcw <= 32'h0;
-            RSV_stw <= 32'h0;
-        end else begin
-            RSV_pcw <= INIT_hot & {32{cf_wr}};
-            RSV_stw <= INIT_hot & {32{cf_res}};
-            RSV_end <= cf_end;
-            RSV_pc  <= cf_pc;
-        end
+    logic [0:0]  RSV_res, RSV_end, RSV_jmp, RSV_upd;
+    logic [4:0]  RSV_pack;
+    logic [5:0]  RSV_nxt [0:15];
+    logic [15:0] RSV_sel, RSV_aft;
+    logic [22:0] RSV_pc;
+    logic [31:0] RSV_hot;
+    always_ff @(posedge clk) begin : RSV_CRRY
+        RSV_res  <= cf_res;
+        RSV_end  <= cf_end;
+        RSV_jmp  <= cf_res & ~INIT_instr[28] & ~&INIT_instr[27:26];
+        RSV_upd  <= cf_res &  INIT_instr[28];
+        RSV_pc   <= cf_pc;
+        RSV_hot  <= INIT_hot;
+        RSV_pack <= INIT_pack;
+        RSV_sel  <= cnt_sel;
+        RSV_aft  <= cnt_aft;
+        RSV_nxt  <= cnt_nxt;
     end : RSV_CRRY
+
+    //=> JMP (Jump) <=//
+    //So i don't think i need to explain why i added one more for branch
+    //decision.
+    logic  [0:0] jmp_wr;
+    assign jmp_wr = RSV_jmp | (RSV_upd & ~|RSV_aft);
+
+    always_ff @(posedge clk or negedge rst_n) begin : JMP_CRRY
+        if (!rst_n) begin
+            JMP_pcw <= 32'h0;
+            JMP_stw <= 32'h0;
+        end else begin
+            JMP_pcw <= RSV_hot & {32{jmp_wr}};
+            JMP_stw <= RSV_hot & {32{RSV_res}};
+            JMP_end <= RSV_end;
+            JMP_pc  <= RSV_pc;
+        end
+    end : JMP_CRRY
 
     generate
         for (lane = 0; lane < 16; lane++) begin : CNT_LN
@@ -940,8 +959,8 @@ module SAM (
                 end
             end
             always_ff @(posedge clk) begin : CNT_WR
-                if (cf_end | (cf_res & INIT_instr[28] & cnt_sel[lane])) begin
-                    PACKs_cnt[INIT_pack] <= cf_end ? 6'h0 : cnt_nxt[lane];
+                if (RSV_end | (RSV_upd & RSV_sel[lane])) begin
+                    PACKs_cnt[RSV_pack] <= RSV_end ? 6'h0 : RSV_nxt[lane];
                 end
             end : CNT_WR
             assign cnt_rd[lane] = PACKs_cnt[PACK_ISS];
@@ -1384,16 +1403,13 @@ module SAM (
     //thats a precomp for rdy matrix
     always_comb begin : RDY_COMB
         for (int k = 0; k < 32; k++) begin
-            rdy_fill[k]   = FILL_vld & (FILL_pack == 5'(k));
-
-            blkout_nxt[k] = rdy_fill[k] ? (~FILL_isXMUT     & WB_blkout[5'(FILL_conf)])     | (FILL_isMEM     & Q_Q_full)
-                                        : (~PACKs_isXMUT[k] & WB_blkout[5'(PACKs_cnfq[k])]) | (PACKs_isMEM[k] & Q_Q_full);
+            blkout_nxt[k] = (~PACKs_isXMUT[k] & WB_blkout[5'(PACKs_cnfq[k])]) | (PACKs_isMEM[k] & Q_Q_full);
 
             rdy_used[k] = PACKs_used[k] & ~wb_done[k] & ~XMUT_done[k];
             rdy_nxt[k] = ~iss_win[k]
-                            & (rdy_fill  [k] | (~LCH_hot[k] & (PACKs_sts[k] == WAITING)))
-                            &~|((rdy_fill[k] ? blk_comb   : PACKs_blk[k])  & rdy_used[k])
-                            &~((rdy_fill[k]  ? ~&FILL_rd  : needs_slot[k]) & &rdy_used[k])
+                            & (PACKs_sts[k] == WAITING)
+                            &~|(PACKs_blk[k] & rdy_used[k])
+                            &~(needs_slot[k] & &rdy_used[k])
                             &~blkout_nxt[k];
             //okay im done aligning ts
         end
