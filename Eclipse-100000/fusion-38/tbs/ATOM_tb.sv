@@ -130,10 +130,18 @@ module tb;
 
             MM_DC_clr = 1'b1;
 
-            UC_code['head + 0] = {3'b110, 6'd0, 6'd63, 16'h4AAF, 1'b1};
-            UC_code['head + 1] = {3'b110, 6'd1, 6'd63, 16'h00AF, 1'b1};
-            UC_code['head + 2] = {3'b110, 6'd2, 6'd63, 16'h1111, 1'b1};
-            UC_code['head + 3] = {3'b001, 5'h0, 7'd0, 6'd1, 6'd2, 5'h0};
+            //Ill prolly update assembler for this soon
+            UC_code['head + 0] = {3'b110, 6'd0, 6'd63, 16'd5 , 1'b1};
+            UC_code['head + 1] = {3'b110, 6'd1, 6'd63, 16'd20, 1'b1};
+            UC_code['head + 2] = {3'b110, 6'd2, 6'd63, 16'd3 , 1'b1};
+
+            UC_code['head + 3] = {3'b100, 6'd0, 6'd0, 6'd63, 6'b010000, 5'b10000};
+            UC_code['head + 4] = {3'b100, 6'd1, 6'd1, 6'd63, 6'b010000, 5'b10000};
+            UC_code['head + 5] = {3'b100, 6'd2, 6'd2, 6'd63, 6'b010000, 5'b10000};
+
+            UC_code['head + 6] = {3'b000, 6'd0, 6'd0, 6'd1, 6'd2, 5'h0};
+
+            UC_code['head + 7] = {3'b100, 6'd0, 6'd0, 6'd63, 6'b010111, 5'b10000};
         repeat (18) @(negedge clk)
             MM_CODE_new = 1'b0;
             MM_DC_clr   = 1'b0;
@@ -146,7 +154,7 @@ module tb;
         repeat (19) @(negedge clk);
             MM_new_lch = 1'b0;
         repeat (1024) @(negedge clk);
-            print_rw(4'd2);
+            print_rw(4'd0);
         $finish;
     end
 

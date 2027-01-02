@@ -69,6 +69,9 @@ module SAM (
     //12, hell yeah i never liked 12anyways, and im super happy about it.
     //Nontheless there are some leftovers of 12 lanes somewhere probably so if
     //you see them just know that
+    //Also one more thing, SAM is huge, and its a huge miss im sorry for that,
+    //but well it is what it is. Main thing is that it works great, and is
+    //optimized.
 
     //=> PREISS / FILL (Pre-Issue / Fill) <=//
     //Obviosely full issuer didn't fit into ISS, as expected.
@@ -154,7 +157,7 @@ module SAM (
     (* ram_style = "distributed" *) logic [31:0] PACKs_cmpoison [0:31];
     logic [1:0]  PACKs_cnfq    [0:31];
     logic [31:0] PACKs_isXMUT, PACKs_isATAN, PACKs_isCF, PACKs_isMEM;
-    logic [31:0] PACKs_iws; //one bit per PACK to indicate whether it waits on memory or not, rn only for instr mem but ill prolly reuse it for dc too
+    logic [31:0] PACKs_hun, PACKs_hunhi;
 
     logic [31:0] needs_slot;
     logic [1:0]  ISS_hold;
@@ -324,21 +327,45 @@ module SAM (
     //confusion. And whilst this scheme adds confusion too, i believe it is better
     logic  [0:0]  FILL_vld;
     logic  [4:0]  FILL_pack;
-    logic  [3:0][6:0] FILL_rds;
-    logic  [0:0]  FILL_multi;
+    logic  [4:0][5:0] fill_fld;
+    logic  [0:0]  fill_multi;
+    logic  [4:0]  fill_use, FILL_use;
+    logic  [3:0][4:0] FILL_eqhi, FILL_eqlo;
     logic  [5:0]  FILL_rd, FILL_ra, FILL_rb, FILL_rc;
     logic  [22:0] FILL_PC;
     logic  [31:0] FILL_instr;
     logic  [3:0]  blk_comb;
     logic  [0:0]  FILL_isEND;
-    assign FILL_isEND = FILL_instr[31:26] == 6'b101011;
+    //Each instruction has to know whether it depends on any other in-flight instruction of that PACK.
+    //tbh thats just ISA decoding, nothing too complicated. It is
+    //a replacement of prev version i had which was too slow.
+    always_comb begin : DEST_GET
+        fill_multi  = MEM_instr & &IC_instr[3:2];
+        fill_fld[0] = IC_instr[28:23];
+        fill_fld[1] = IC_instr[22:17];
+        fill_fld[2] = IC_instr[16:11];
+        fill_fld[3] = IC_instr[10:5];
+        fill_fld[4] = 6'd61;
+
+        fill_use[0] = rd_used | rc_is_rd;
+        fill_use[1] = ra_used | rd_is_ra | rc_is_ra;
+        fill_use[2] = rb_used;
+        fill_use[3] = rc_used | rd_is_rc;
+        fill_use[4] = cmp_op  | cnt_tru  | ter_tru;
+    end : DEST_GET
+    always_ff @(posedge clk) begin : DEST_CMP
+        FILL_isEND <= IC_instr[31:26] == 6'b101011;
+        FILL_use   <= fill_use;
+        for (int j = 0; j < 4; j++) begin
+            for (int i = 0; i < 5; i++) begin
+                FILL_eqhi[j][i] <= rds_rd[j][5:2] == fill_fld[i][5:2];
+                FILL_eqlo[j][i] <= rds_rd[j][6] | (rds_rd[j][1:0] == fill_fld[i][1:0]) | (fill_multi & (i == 0));
+            end
+        end
+    end : DEST_CMP
     always_comb begin : BLK_CMP
         for (int j = 0; j < 4; j++) begin
-            blk_comb[j] = FILL_isEND
-                        | ((FILL_rds[j][5:2] == FILL_rd[5:2]) & (FILL_rds[j][6] | (FILL_rds[j][1:0] == FILL_rd[1:0]) | FILL_multi))
-                        | ((FILL_rds[j][5:2] == FILL_ra[5:2]) & (FILL_rds[j][6] | (FILL_rds[j][1:0] == FILL_ra[1:0])))
-                        | ((FILL_rds[j][5:2] == FILL_rb[5:2]) & (FILL_rds[j][6] | (FILL_rds[j][1:0] == FILL_rb[1:0])))
-                        | ((FILL_rds[j][5:2] == FILL_rc[5:2]) & (FILL_rds[j][6] | (FILL_rds[j][1:0] == FILL_rc[1:0])));
+            blk_comb[j] = FILL_isEND | |(FILL_eqhi[j] & FILL_eqlo[j] & FILL_use);
         end
     end : BLK_CMP
 
@@ -348,8 +375,8 @@ module SAM (
         (FILL_ra[5:4] == FILL_rc[5:4]) & ~&FILL_ra[5:4],
         (FILL_rb[5:4] == FILL_rc[5:4]) & ~&FILL_rb[5:4]
     };
-    logic [1:0] FILL_conf;
-    logic [0:0] FILL_isXMUT, FILL_isMEM;
+    logic  [1:0] FILL_conf;
+    logic  [0:0] FILL_isXMUT, FILL_isMEM;
     assign FILL_conf   = {&coll, |coll & ~&coll};
     assign FILL_isXMUT = (FILL_instr[31:29] == 3'b010) & (~FILL_instr[4] | (FILL_instr[3] & ~FILL_instr[1]));
     assign FILL_isMEM  = FILL_instr[31:29] == 3'b011;
@@ -361,21 +388,20 @@ module SAM (
     //it cyclic somehow prolly. Up up there we go a cyclic fetcher, it picks
     //only the PACK whos index above preiovesely picked one, if there isn't
     //one it loops backwards. It should fix the starving
-    logic [31:0] hngry;
-    logic [31:0] msked_hun;
+    logic [31:0] fill_hunset;
     logic [31:0] sum_msk, sum_hun;
     logic [31:0] picked;
     logic [31:0] avai_hi;
     always_comb begin : FIND_HUNGRY
         for (int i = 0; i < 32; i++) begin
-            hngry[i] = (PACKs_sts[i] == HUNGRY) & ~PACKs_iws[i];
+            fill_hunset[i] = (iss_win[i] & ~PACKs_isCF[i]) | LCH_hot[i] | (JMP_stw[i] & ~JMP_end) | IC_wake[i];
         end
-        msked_hun = hngry & avai_hi;
         //this adder used as priority picker is peak, it only keeps lowest bit
         //of a number in only carry chains
-        sum_msk = ~msked_hun + 32'h1;
-        sum_hun = ~hngry     + 32'h1;
-        picked  = |msked_hun ? (msked_hun & sum_msk) : (hngry & sum_hun);
+        sum_msk = ~PACKs_hunhi + 32'h1;
+        sum_hun = ~PACKs_hun   + 32'h1;
+        picked  = |PACKs_hunhi ? (PACKs_hunhi & sum_msk) : (PACKs_hun & sum_hun);
+        avai_hi = |PACKs_hunhi ? (PACKs_hunhi ^ sum_msk) : (PACKs_hun ^ sum_hun);
     end : FIND_HUNGRY
 
     //Its one for all bits above PACK that has just been picked
@@ -383,20 +409,25 @@ module SAM (
     logic [0:0]  PICK_vld;
     always_ff @(posedge clk or negedge rst_n) begin : PICK_REG
         if (!rst_n) begin
-            avai_hi  <= 32'h0;
-            PICK_hot <= 32'h0;
-            PICK_vld <= 1'b0;
+            PACKs_hun   <= 32'h0;
+            PACKs_hunhi <= 32'h0;
+            PICK_hot    <= 32'h0;
+            PICK_vld    <= 1'b0;
         end else begin
-            PICK_hot <= picked;
-            PICK_vld <= |hngry;
-            avai_hi  <= |msked_hun ? ((msked_hun | sum_msk) ^ picked) : ((hngry | sum_hun) ^ picked);
+            PICK_hot    <= picked;
+            PICK_vld    <= |PACKs_hun;
+            PACKs_hun   <= (PACKs_hun & ~picked) | fill_hunset;
+            PACKs_hunhi <= (PACKs_hun | fill_hunset) & avai_hi;
         end
     end : PICK_REG
 
     logic [5:0]  PACK_nxt;
+    logic [22:0] fill_pcnxt, RD_pcaft, SEL_pcaft;
     always_comb begin : PACK_ENC
         PACK_nxt = {PICK_vld, 5'h0}; //that used to look cool but timing is more important
+        fill_pcnxt = 23'h0;
         for (int k = 0; k < 32; k++) begin //thats def going on a critical path
+            fill_pcnxt |= {23{PICK_hot[k]}} & PACKs_PCs[k];
             PACK_nxt[4:0] |= {5{PICK_hot[k]}} & 5'(k);
         end
     end : PACK_ENC
@@ -405,33 +436,22 @@ module SAM (
         if (!rst_n) begin //long time no see rst...
             fetch_vld <= 1'b0;
             FILL_vld <= 1'b0;
-            PACKs_iws <= 32'h0;
         end else begin
             fetch_vld <= PACK_nxt[5];
             FILL_vld  <= IC_hit; //delayed hit
             FILL_pack <= PACK_IC;
-            FILL_rds  <= rds_rd;
             FILL_rd   <= instr_rd;
             FILL_ra   <= instr_ra;
             FILL_rb   <= instr_rb;
             FILL_rc   <= instr_rc;
-            FILL_PC   <= PACKs_PCs[PACK_IC] + 23'h1; //inc by 32 bits, 4byte addressible
+            RD_pcaft  <= PC + 23'h1;
+            SEL_pcaft <= RD_pcaft;
+            FILL_PC   <= SEL_pcaft; //inc by 32 bits, 4byte addressible
             FILL_instr <= IC_instr;
-            FILL_multi <= MEM_instr & &IC_instr[3:2];
             if (PACK_nxt[5]) begin
                 //thats for IC
-                PC <= PACKs_PCs[PACK_nxt[4:0]];
+                PC <= fill_pcnxt;
                 PACK_PC <= PACK_nxt[4:0];
-            end
-            //runs every cycle unconditionally to save up some logic, its all
-            //zeros on non-wake so its fine
-            for (int i = 0; i < 32; i++) begin
-                if (picked[i]) begin
-                    PACKs_iws[i] <= 1'b1;
-                end
-                if (IC_wake[i] | (FILL_vld & (FILL_pack == 5'(i)))) begin //IC_hit(FILL_vld) isn't even related to that loop, its just that it does the same thing so why not
-                    PACKs_iws[i] <= 1'b0;
-                end
             end
         end
     end : FETCHER
@@ -482,8 +502,9 @@ module SAM (
     logic any, issued;
 
     logic  [31:0] PREISS_winner, iss_win;
-    logic  [0:0]  PREISS_any;
-    logic  [0:0]  XMUT_ph, XMUT_open, ATAN_open;
+    logic  [0:0]  PREISS_any, PREISS_odd;
+    logic  [0:0]  XMUT_open, xmut_go, XMUT_cvld;
+    logic  [31:0] XMUT_rdy, XMUT_cand;
     logic  [19:0] XMUT_rsv;
     logic  [19:0] WB_blkout;
     logic  [31:0] PACKs_blkout;
@@ -493,16 +514,27 @@ module SAM (
     assign iss_win = PREISS_winner & {32{ISS_free}};
     assign issued  = PREISS_any & ISS_free;
 
+    //So my previos picker was a straighforward one, it compared age of every
+    //pack to every other (considering symmetry ofc) and used the oldest one.
+    //However that is 31 compares which didnt' quite fit, they were 350MHz. So
+    //the solution is to split them into two halfs, odd and even, doesn't
+    //really matter which halfs so i chose odd and even. Then compare ages
+    //independently only within a halfs and on then decide which
+    //winner gets picked by PREISS_odd which is just a flip signal. Well not
+    //exactly flip bc there is XMU-T too but thats for later. So this fixes the path
+    //However as you might assume if all hungry PACKs miraculasly were odd or
+    //even they would issue only every other cycle. And from my super
+    //scientific approximation that shouldn't happen too often.
     always_comb begin : PICKER
         isscomb = 6'b111111; //not found
         for (int k = 0; k < 32; k++) begin //check is PACK is ready for each PACK
-            ready_mtrx[k] = PACKs_rdy[k] & ~PREISS_winner[k] & (~PACKs_isXMUT[k] | (PACKs_isATAN[k] ? ATAN_open : XMUT_open));
+            ready_mtrx[k] = PACKs_rdy[k] & (1'(k) != PREISS_odd);
         end
         for (int i = 0; i < 32; i++) begin
             any = 1'b1; //for each matrix check if its free and whether its oldest for everyone else.
             if (ready_mtrx[i]) begin
                 for (int j = 0; j < 32; j++) begin
-                    if (ready_mtrx[j] & (j != i)) begin
+                    if (PACKs_rdy[j] & (j != i) & (1'(j) == 1'(i))) begin
                         any = any & ((i > j) ? age_matrix[i][j] : ~age_matrix[j][i]);
                     end
                 end
@@ -518,9 +550,11 @@ module SAM (
         if (!rst_n) begin
             PREISS_winner <= 32'h0;
             PREISS_any    <= 1'b0;
+            PREISS_odd    <= 1'b0;
         end else if (~PREISS_any | ISS_free) begin
-            PREISS_winner <= winner;
-            PREISS_any    <= |ready_mtrx;
+            PREISS_winner <= xmut_go ? XMUT_cand : winner;
+            PREISS_any    <= xmut_go | |ready_mtrx;
+            PREISS_odd    <= PREISS_odd ^ ~xmut_go;
         end else begin
             PREISS_winner <= PREISS_winner & ~PACKs_isXMUT & ~PACKs_blkout;
             PREISS_any    <= |(PREISS_winner & ~PACKs_isXMUT & ~PACKs_blkout);
@@ -571,16 +605,28 @@ module SAM (
     always_ff @(posedge clk or negedge rst_n) begin : XMUT_RSV
         if (!rst_n) begin
             XMUT_rsv  <= 20'h0;
-            XMUT_ph   <= 1'b0;
             XMUT_open <= 1'b0;
-            ATAN_open <= 1'b0;
         end else begin
             XMUT_rsv  <= {1'b0, XMUT_rsv[19:1]} | ({20{XMUT_iss}} & 20'h0007F) | ({20{ATAN_iss}} & 20'hFFC00);
-            XMUT_ph   <= ~XMUT_ph;
-            XMUT_open <= XMUT_ph & ~XMUT_iss & ~|XMUT_rsv[7:2] & ~C_Q_alarm;
-            ATAN_open <= XMUT_ph & ~XMUT_iss & ~|XMUT_rsv[7:2] & ~|XMUT_rsv[19:17] & ~C_Q_alarm;
+            XMUT_open <= ~xmut_go & ~XMUT_iss & ~|XMUT_rsv[7:2] & ~C_Q_alarm;
         end
     end : XMUT_RSV
+
+    //So XMUT is getting its own private and luxerious picker, independent of
+    //main one. When it picks it waits until XMU-T is free, and as soon as it
+    //is it injects that PACK into the main picker. I did it so XMU-T doesn't
+    //compete for a main rdy_nxt which was the worst path and instead they
+    //have their own XMU-T rdy.
+    assign xmut_go = XMUT_open & XMUT_cvld;
+    always_ff @(posedge clk or negedge rst_n) begin : XMUT_PICK
+        if (!rst_n) begin
+            XMUT_cand <= 32'h0;
+            XMUT_cvld <= 1'b0;
+        end else begin
+            XMUT_cand <= XMUT_rdy & (~XMUT_rdy + 32'h1);
+            XMUT_cvld <= |XMUT_rdy;
+        end
+    end : XMUT_PICK
 
     always_comb begin : SLOT_PICK
         for (int k = 0; k < 32; k++) begin
@@ -628,7 +674,7 @@ module SAM (
             end
         end else begin
             for (int i = 1; i < 32; i++) begin
-                for (int j = 0; j < i; j++) begin
+                for (int j = i - 2; j >= 0; j = j - 2) begin
                     if (LCH_hot[i]) begin
                         age_matrix[i][j] <= 1'b0; //set an age matrix as i explaied
                     end else if (LCH_hot[j]) begin
@@ -705,28 +751,28 @@ module SAM (
                    | ((ISS_instr[31:29] == 3'b111) & ISS_instr[4] & ISS_instr[0])
                    | ((ISS_instr[31:29] == 3'b100) & ((ISS_instr[4:2] == 3'b000) | ((ISS_instr[4:2] == 3'b100) & (ISS_instr[10:7] == 4'b0101))));
 
-    logic [1:0] ISS_a_bank, ISS_b_bank, ISS_c_bank;
+    logic [2:0] ISS_a_hot, ISS_b_hot, ISS_c_hot;
     logic [0:0] vanquished_a, vanquished_b, vanquished_c;
     always_ff @(posedge clk or negedge rst_n) begin : VANQ_ST
         if (!rst_n) begin
-            ISS_a_bank <= 2'b11;
-            ISS_b_bank <= 2'b11;
-            ISS_c_bank <= 2'b11;
+            ISS_a_hot  <= 3'b000;
+            ISS_b_hot  <= 3'b000;
+            ISS_c_hot  <= 3'b000;
             ISS_hold   <= 2'd0;
             ISS_free   <= 1'b1;
             isINIT_valid <= 1'b0;
         end else if (issued) begin
-            ISS_a_bank <= win_a[5:4];
-            ISS_b_bank <= win_b[5:4];
-            ISS_c_bank <= win_c[5:4];
+            ISS_a_hot  <= {win_a[5:4] == 2'd2, win_a[5:4] == 2'd1, win_a[5:4] == 2'd0};
+            ISS_b_hot  <= {win_b[5:4] == 2'd2, win_b[5:4] == 2'd1, win_b[5:4] == 2'd0};
+            ISS_c_hot  <= {win_c[5:4] == 2'd2, win_c[5:4] == 2'd1, win_c[5:4] == 2'd0};
             ISS_hold   <= win_conf;
             ISS_free   <= ~|win_conf;
             isINIT_valid <= 1'b1;
         end else begin
             //I might be a little crazy, SAM can't issue on a stall cycle
-            ISS_a_bank <= 2'b11;
-            ISS_b_bank <= vanquished_b ? 2'b11 : ISS_b_bank;
-            ISS_c_bank <= vanquished_c ? 2'b11 : ISS_c_bank;
+            ISS_a_hot  <= 3'b000;
+            ISS_b_hot  <= ISS_b_hot &  ISS_a_hot;
+            ISS_c_hot  <= ISS_c_hot & (ISS_a_hot | ISS_b_hot);
             ISS_hold   <= |ISS_hold ? ISS_hold - 2'b1 : 2'b0;
             ISS_free   <= ~ISS_hold[1];
             isINIT_valid <= isINIT_valid & |ISS_hold;
@@ -784,14 +830,14 @@ module SAM (
     //a pussy lmao. So if i register a register collision i read registers
     //that i can read, and then vanquish them, that hence frees slot for
     //a next one.
-    assign vanquished_a = ~&ISS_a_bank;
-    assign vanquished_b = ~&ISS_b_bank & (ISS_b_bank != ISS_a_bank);
-    assign vanquished_c = ~&ISS_c_bank & (ISS_c_bank != ISS_a_bank) & (ISS_c_bank != ISS_b_bank);
+    assign vanquished_a = |ISS_a_hot;
+    assign vanquished_b = |(ISS_b_hot & ~ISS_a_hot);
+    assign vanquished_c = |(ISS_c_hot & ~ISS_a_hot & ~ISS_b_hot);
 
     always_comb begin : VANQ
         for (int j = 0; j < 2; j++) begin
             for (int i = 0; i < 3; i++) begin
-                RF_raddr[j][i] = {PACK_ISS, (ISS_a_bank == 2'(i)) ? ISS_a[3:0] : (ISS_b_bank == 2'(i)) ? ISS_b[3:0] : ISS_c[3:0]};
+                RF_raddr[j][i] = {PACK_ISS, ISS_a_hot[i] ? ISS_a[3:0] : ISS_b_hot[i] ? ISS_b[3:0] : ISS_c[3:0]};
             end
         end
     end : VANQ
@@ -1416,8 +1462,13 @@ module SAM (
     end : RDY_COMB
 
     always_ff @(posedge clk or negedge rst_n) begin : RDY_PRE
-        if (!rst_n) PACKs_rdy <= '0;
-        else        PACKs_rdy <= rdy_nxt;
+        if (!rst_n) begin
+            PACKs_rdy <= 32'h0;
+            XMUT_rdy  <= 32'h0;
+        end else begin
+            PACKs_rdy <= rdy_nxt & ~PACKs_isXMUT;
+            XMUT_rdy  <= rdy_nxt &  PACKs_isXMUT;
+        end
     end : RDY_PRE
 
     always_ff @(posedge clk) begin : DRN
@@ -1535,6 +1586,8 @@ module SAM (
     assign {wb_pack, wb_rd} = wb_tags[13][28:18];
 
     logic  [3:0] wb_done [0:31], XMUT_done [0:31];
+    logic  [31:0] XMUT_pkhot;
+    logic  [3:0]  XMUT_slhot;
 
     logic  [0:0]   wb_coal;
     logic  [1:0]   wb_sel;
@@ -1571,10 +1624,14 @@ module SAM (
             XMUM_CRRY[i] <= XMUM_CRRY[i - 1];
         end
 
+        for (int j = 0; j < 4; j++) begin
+            XMUT_slhot[j] <= XMUT_tags[14][17:16] == 2'(j);
+        end
         for (int k = 0; k < 32; k++) begin
+            XMUT_pkhot[k] <= XMUT_fin[14] & ~&XMUT_tags[14][23:18] & (XMUT_tags[14][28:24] == 5'(k));
             for (int j = 0; j < 4; j++) begin
                 wb_done  [k][j] <= done_vld & (done_pack == 5'(k)) & (done_slot == 2'(j));
-                XMUT_done[k][j] <= XMUT_fin[15]    & ~&XMUT_tags[15][23:18] & (XMUT_tags[15][28:24] == 5'(k)) & (XMUT_tags[15][17:16] == 2'(j));
+                XMUT_done[k][j] <= XMUT_pkhot[k] & XMUT_slhot[j];
             end
         end
 
