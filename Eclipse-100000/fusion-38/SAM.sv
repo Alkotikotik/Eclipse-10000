@@ -1614,8 +1614,8 @@ module SAM (
     //COAL Q, im going crazy with those qs
     (* ram_style = "distributed" *) logic [29:0]  C_Q   [0:31];
     (* ram_style = "distributed" *) logic [543:0] C_Q_D [0:31]; //data
-    logic [4:0] C_tQ, C_hQ;
-    logic [0:0] C_Q_emp, C_Q_pop, C_Q_blk, C_Q_alarm;
+    logic [4:0] C_tQ, C_nQ, C_hQ;
+    logic [0:0] C_Q_emp, C_Q_one, C_Q_pop, C_Q_blk, C_Q_alarm;
     logic [0:0] hole_new, hole_lost;
     logic [9:0] C_Q_blk_lsr;
 
@@ -1627,12 +1627,12 @@ module SAM (
     end
     logic  [0:0]  C_Q_new, C_Q_done, cnt_same;
     logic  [5:0]  cnt_now, C_cnt_aft;
-    logic  [29:0] C_Q_hd;
+    logic  [29:0] C_Q_hd, C_Q_in;
     assign C_Q_new   = GA_vld & ~&GA_rd;
     assign C_cnt_aft = GA_last ? cnt_now - GA_row : cnt_now + 6'h1;
     assign cnt_same  = C_Q_new & ({DLY2_PACK, DLY2_slot} == {GA_PACK, GA_slot});
     assign C_Q_done  = GA_last ? (cnt_now == GA_row) : &cnt_now;
-    assign C_Q_hd    = C_Q[C_tQ];
+    assign C_Q_in    = {C_Q_done, GA_PACK, GA_rd, GA_slot, GA_lmsk};
 
     always_ff @(posedge clk) begin : C_CNTER
         cnt_now <= cnt_same ? C_cnt_aft : C_cnt[{DLY2_PACK, DLY2_slot}];
@@ -1656,7 +1656,7 @@ module SAM (
         end
     end : C_POISONER
 
-    assign C_Q_emp   = (C_tQ == C_hQ);
+    assign C_Q_one   = (C_nQ == C_hQ);
     assign C_Q_pop   = ~wb_tags[11][30] & ~XMUT_fin[15]   & ~C_Q_emp; //free slot check from wb_done
     assign hole_new  = ~wb_tags[0][30]  & ~XMUT_fin[4]    & ~C_Q_blk_lsr[9];
     assign hole_lost = ~wb_tags[11][30] & ~XMUT_fin[15]   & C_Q_emp;
@@ -1666,21 +1666,30 @@ module SAM (
     always_ff @(posedge clk) begin : C_QER
         if (!rst_n) begin
             C_tQ    <= 5'h0;
+            C_nQ    <= 5'h1;
             C_hQ    <= 5'h0;
+            C_Q_emp <= 1'b1;
             wb_coal <= 1'b0;
             C_Q_blk_lsr <= 10'h0;
             LD_owed     <= -7'sd11;
         end else begin
             if (C_Q_new) begin
                 C_hQ <= C_hQ + 5'h1;
-                C_Q  [C_hQ] <= {C_Q_done, GA_PACK, GA_rd, GA_slot, GA_lmsk};
+                C_Q  [C_hQ] <= C_Q_in;
                 for (int i = 0; i < 16; i++) begin
                     C_Q_D[C_hQ][34*i +: 34] <= {|C_poison_now[i] ? C_poison_now[i] : GA_data[i][33:32], GA_data[i][31:0]};
                 end
             end
+            C_Q_emp <= ~C_Q_new & (C_Q_emp | (C_Q_pop & C_Q_one));
+            if (C_Q_emp | C_Q_pop) begin
+                //Flop the fifo for a path, atp i don't think i should mention
+                //that i do something for path every time i do it.
+                C_Q_hd <= (C_Q_emp | C_Q_one) ? C_Q_in : C_Q[C_nQ];
+            end
             wb_coal <= 1'b0;
             if (C_Q_pop) begin
-                C_tQ    <= C_tQ + 5'h1;
+                C_tQ    <= C_nQ;
+                C_nQ    <= C_nQ + 5'h1;
                 wb_coal <= 1'b1;
                 wb_C_tQ <= C_tQ;
             end
